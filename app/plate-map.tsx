@@ -19,6 +19,7 @@ import {
 } from "react-native";
 import { MaterialIcons } from "@expo/vector-icons";
 import { WebView } from "react-native-webview";
+import * as Location from "expo-location";
 import { useFocusEffect } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -286,6 +287,109 @@ const MAP_HTML = `
 
       exclusionZonesPane.style.zIndex = "350";
 
+      // Capa exclusiva para la posición GPS actual.
+      // Se mantiene por encima de marcadores, agrupaciones y zonas.
+      const currentLocationPane =
+        map.createPane("currentLocationPane");
+
+      currentLocationPane.style.zIndex = "1000";
+      currentLocationPane.style.pointerEvents = "none";
+
+      let currentLocationCoordinates = null;
+      let currentLocationLayers = [];
+
+      function drawCurrentLocationMarker() {
+        currentLocationLayers.forEach(function(layer) {
+          map.removeLayer(layer);
+        });
+
+        currentLocationLayers = [];
+
+        if (!currentLocationCoordinates) {
+          return;
+        }
+
+        // El tamaño exterior nunca supera el radio del marcador
+        // normal correspondiente al zoom actual.
+        const markerRadius =
+          getMarkerRadiusForZoom(map.getZoom());
+
+        const haloRadius = markerRadius;
+        const whiteRadius = Math.max(1, markerRadius * 0.58);
+        const blueRadius = Math.max(0.8, markerRadius * 0.34);
+
+        const halo = L.circleMarker(
+          currentLocationCoordinates,
+          {
+            pane: "currentLocationPane",
+            radius: haloRadius,
+            stroke: false,
+            fillColor: "#4285F4",
+            fillOpacity: 0.20,
+            interactive: false
+          }
+        );
+
+        const whiteBorder = L.circleMarker(
+          currentLocationCoordinates,
+          {
+            pane: "currentLocationPane",
+            radius: whiteRadius,
+            color: "#FFFFFF",
+            weight: 1.25,
+            opacity: 1,
+            fillColor: "#FFFFFF",
+            fillOpacity: 1,
+            interactive: false
+          }
+        );
+
+        const blueDot = L.circleMarker(
+          currentLocationCoordinates,
+          {
+            pane: "currentLocationPane",
+            radius: blueRadius,
+            stroke: false,
+            fillColor: "#4285F4",
+            fillOpacity: 1,
+            interactive: false
+          }
+        );
+
+        currentLocationLayers = [
+          halo,
+          whiteBorder,
+          blueDot
+        ];
+
+        currentLocationLayers.forEach(function(layer) {
+          layer.addTo(map);
+        });
+      }
+
+      window.setCurrentLocation = function(location) {
+        if (
+          !location ||
+          !Number.isFinite(location.latitude) ||
+          !Number.isFinite(location.longitude) ||
+          location.latitude < -90 ||
+          location.latitude > 90 ||
+          location.longitude < -180 ||
+          location.longitude > 180
+        ) {
+          currentLocationCoordinates = null;
+          drawCurrentLocationMarker();
+          return;
+        }
+
+        currentLocationCoordinates = [
+          location.latitude,
+          location.longitude
+        ];
+
+        drawCurrentLocationMarker();
+      };
+
       // Grupo para zonas de exclusión
       const exclusionZonesLayer = L.featureGroup();
 
@@ -347,7 +451,10 @@ const MAP_HTML = `
         });
       }
 
-      map.on("zoomend", updateMarkerRadii);
+      map.on("zoomend", function() {
+        updateMarkerRadii();
+        drawCurrentLocationMarker();
+      });
 
       // Función para actualizar datos del mapa
       window.updateMapData = function(entries, fitBounds, zones) {
@@ -561,6 +668,9 @@ export default function PlateMapScreen() {
   const [mapReady, setMapReady] =
     useState(false);
 
+  const [currentGpsLocation, setCurrentGpsLocation] =
+    useState<{ latitude: number; longitude: number } | null>(null);
+
   const [filteredSuggestions, setFilteredSuggestions] =
     useState<string[]>([]);
 
@@ -694,6 +804,27 @@ export default function PlateMapScreen() {
     webViewReady,
     isMapClusteringEnabled,
     isMapDarkMode,
+  ]);
+
+  useEffect(() => {
+    if (!webViewReady || !mapReady || !webViewRef.current) {
+      return;
+    }
+
+    const location = currentGpsLocation
+      ? JSON.stringify(currentGpsLocation)
+      : "null";
+
+    webViewRef.current.injectJavaScript(
+      `if (window.setCurrentLocation) {
+        window.setCurrentLocation(${location});
+      }
+      true;`
+    );
+  }, [
+    currentGpsLocation,
+    webViewReady,
+    mapReady,
   ]);
 
   const handleToggleMapClustering = useCallback(async () => {
@@ -1056,6 +1187,150 @@ export default function PlateMapScreen() {
     useCallback(() => {
       loadMapData();
     }, [loadMapData])
+  );
+
+  // Posición actual del dispositivo:
+  // - No solicita permisos automáticamente.
+  // - No centra ni cambia el zoom del mapa.
+  // - Detiene el seguimiento al salir o pasar a segundo plano.
+  // - Revalida permisos y servicios al volver a primer plano.
+  // - Invalida operaciones asíncronas anteriores para evitar
+  //   suscripciones GPS que se creen después de la limpieza.
+  useFocusEffect(
+    useCallback(() => {
+      let isFocused = true;
+      let isAppActive = AppState.currentState === "active";
+      let trackingGeneration = 0;
+
+      let locationSubscription:
+        Location.LocationSubscription | null = null;
+
+      const stopWatching = () => {
+        if (locationSubscription) {
+          locationSubscription.remove();
+          locationSubscription = null;
+        }
+      };
+
+      const startLocationTracking = async () => {
+        if (!isFocused || !isAppActive) {
+          return;
+        }
+
+        // Cada intento invalida cualquier operación anterior.
+        const generation = ++trackingGeneration;
+
+        stopWatching();
+
+        const isCurrentAttempt = () =>
+          isFocused &&
+          isAppActive &&
+          generation === trackingGeneration;
+
+        try {
+          const [permission, servicesEnabled] =
+            await Promise.all([
+              Location.getForegroundPermissionsAsync(),
+              Location.hasServicesEnabledAsync(),
+            ]);
+
+          if (!isCurrentAttempt()) {
+            return;
+          }
+
+          if (
+            permission.status !== "granted" ||
+            !servicesEnabled
+          ) {
+            setCurrentGpsLocation(null);
+            return;
+          }
+
+          const position =
+            await Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.Balanced,
+            });
+
+          if (!isCurrentAttempt()) {
+            return;
+          }
+
+          setCurrentGpsLocation({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+          });
+
+          const subscription =
+            await Location.watchPositionAsync(
+              {
+                accuracy: Location.Accuracy.Balanced,
+                timeInterval: 3000,
+                distanceInterval: 5,
+              },
+              (updatedPosition) => {
+                if (!isCurrentAttempt()) {
+                  return;
+                }
+
+                setCurrentGpsLocation({
+                  latitude: updatedPosition.coords.latitude,
+                  longitude: updatedPosition.coords.longitude,
+                });
+              }
+            );
+
+          // La pantalla podría haber perdido el foco mientras
+          // watchPositionAsync estaba pendiente. En ese caso,
+          // se elimina inmediatamente la nueva suscripción.
+          if (!isCurrentAttempt()) {
+            subscription.remove();
+            return;
+          }
+
+          locationSubscription = subscription;
+        } catch (error) {
+          if (isCurrentAttempt()) {
+            console.warn(
+              "No se pudo obtener la posición GPS actual:",
+              error
+            );
+
+            setCurrentGpsLocation(null);
+          }
+        }
+      };
+
+      const appStateSubscription =
+        AppState.addEventListener("change", (nextState) => {
+          if (nextState === "active") {
+            if (!isAppActive) {
+              isAppActive = true;
+              startLocationTracking();
+            }
+          } else {
+            isAppActive = false;
+
+            // Invalida cualquier petición GPS pendiente.
+            trackingGeneration++;
+
+            stopWatching();
+            setCurrentGpsLocation(null);
+          }
+        });
+
+      startLocationTracking();
+
+      return () => {
+        isFocused = false;
+
+        // Invalida cualquier operación asíncrona pendiente.
+        trackingGeneration++;
+
+        stopWatching();
+        appStateSubscription.remove();
+        setCurrentGpsLocation(null);
+      };
+    }, [])
   );
 
   const getParkingOkMapEntries = useCallback(

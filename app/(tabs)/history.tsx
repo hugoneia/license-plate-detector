@@ -2004,87 +2004,50 @@ export default function HistoryScreen() {
       );
     }
 
-    // Vista principal de historial
-    const filteredGrouped =
-      grouped.filter((item) => {
-        // Filtro por texto de búsqueda
-        const matchesSearch =
-          item.licensePlate
-            .toUpperCase()
-            .includes(
-              searchQuery.toUpperCase()
-            );
+    // Vista principal de historial.
+    // Primero se filtra cada detección por su fecha individual,
+    // igual que en el mapa. Después se agrupan las detecciones
+    // que permanecen dentro del rango seleccionado.
+    const startDate = filterStartDate
+      ? new Date(filterStartDate)
+      : null;
 
-        // Filtro por rango de fechas
-        const itemDate =
-          new Date(item.lastSeen);
+    const endDate = filterEndDate
+      ? new Date(filterEndDate)
+      : null;
 
-        itemDate.setHours(
-          0,
-          0,
-          0,
-          0
-        );
+    if (startDate) {
+      startDate.setHours(0, 0, 0, 0);
+    }
 
-        let matchesDateRange =
-          true;
+    if (endDate) {
+      endDate.setHours(23, 59, 59, 999);
+    }
 
-        if (
-          filterStartDate ||
-          filterEndDate
-        ) {
-          const startDate =
-            filterStartDate
-              ? new Date(
-                  filterStartDate
-                )
-              : null;
+    const filteredEntries = plates.filter((entry) => {
+      const entryDate = new Date(entry.timestamp);
 
-          const endDate =
-            filterEndDate
-              ? new Date(
-                  filterEndDate
-                )
-              : null;
+      if (startDate && entryDate < startDate) {
+        return false;
+      }
 
-          if (startDate) {
-            startDate.setHours(
-              0,
-              0,
-              0,
-              0
-            );
-          }
+      if (endDate && entryDate > endDate) {
+        return false;
+      }
 
-          if (endDate) {
-            endDate.setHours(
-              23,
-              59,
-              59,
-              999
-            );
-          }
+      return true;
+    });
 
-          if (
-            startDate &&
-            itemDate < startDate
-          ) {
-            matchesDateRange = false;
-          }
-
-          if (
-            endDate &&
-            itemDate > endDate
-          ) {
-            matchesDateRange = false;
-          }
-        }
-
-        return (
-          matchesSearch &&
-          matchesDateRange
-        );
-      });
+    const filteredGrouped = groupLicensePlates(
+      [...filteredEntries].sort(
+        (a, b) => b.timestamp - a.timestamp
+      ),
+      true
+    ).filter((item) =>
+      item.licensePlate
+        .toUpperCase()
+        .includes(searchQuery.toUpperCase())
+    );
 
     return (
       <ScreenContainer className="flex-1 p-4">
