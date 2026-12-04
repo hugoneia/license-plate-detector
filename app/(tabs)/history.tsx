@@ -41,6 +41,13 @@ import {
   getParkingType,
 } from "@/constants/parking-types";
 import { groupLicensePlates } from "@/lib/grouping";
+import {
+  filterEntriesByHistoryCommand,
+  filterParkingOkEntriesByHistoryCommand,
+  getHistoryCommand,
+  getHistorySearchQuery,
+  setHistorySearchQuery,
+} from "@/lib/history-command-filter";
 import { useAlerts } from "@/hooks/use-alerts";
 import { useAppDialog } from "@/hooks/use-app-dialog";
 import { useColors } from "@/hooks/use-colors";
@@ -53,7 +60,12 @@ import {
   loadParkingOkEntries,
   removeParkingOkEntriesForPlates,
   subscribeParkingOkChanges,
+  type ParkingOkEntry,
 } from "@/lib/parking-ok-storage";
+import {
+  loadHomeLocations,
+  type HomeLocation,
+} from "@/lib/home-location-storage";
 
 const HISTORY_DATE_FILTER_KEY = "history_date_filter";
 const SPECIAL_OPTIONS_STORAGE_KEY = "special_options_visible";
@@ -149,12 +161,20 @@ export default function HistoryScreen() {
   const { anonymizePlate } = usePlateAnonymization();
   const insets = useSafeAreaInsets();
 
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState(
+    () => getHistorySearchQuery()
+  );
+  const isCommandMode = searchQuery.startsWith("/");
+  const historyCommand = getHistoryCommand(searchQuery);
+  const isParkingOkCommand =
+    historyCommand === "OK" || historyCommand === "HOME";
   const isLoading = contextLoading;
 
   const [parkingOkPlates, setParkingOkPlates] = useState<Set<string>>(
     () => new Set(parkingOkPlatesCache)
   );
+  const [parkingOkEntries, setParkingOkEntries] = useState<ParkingOkEntry[]>([]);
+  const [homeLocations, setHomeLocations] = useState<HomeLocation[]>([]);
   const [specialOptionsEnabled, setSpecialOptionsEnabled] = useState(false);
   const parkingOkLoadVersionRef = useRef(0);
 
@@ -223,7 +243,7 @@ export default function HistoryScreen() {
 
   // Sincronizar selectedPlate con los cambios en la lista global usando un ID estable
   useEffect(() => {
-    if (selectedPlate) {
+    if (selectedPlate && !isCommandMode) {
       const selectedEntryId = selectedPlate.entries[0]?.id;
 
       const updatedSelected = selectedEntryId
@@ -238,9 +258,22 @@ export default function HistoryScreen() {
         setSelectedPlate(null);
       }
     }
-  }, [grouped]);
+  }, [grouped, isCommandMode]);
 
   const [isSelectionMode, setIsSelectionMode] = useState(false);
+
+  const updateSearchQuery = useCallback((value: string) => {
+    const normalized = value.toUpperCase();
+
+    setSearchQuery(normalized);
+    setHistorySearchQuery(normalized);
+
+    if (normalized.startsWith("/")) {
+      setIsSelectionMode(false);
+      setSelectedForDeletion(new Set());
+    }
+  }, []);
+
   const [editingPlateId, setEditingPlateId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
   const [editingParkingLocation, setEditingParkingLocation] =
@@ -337,6 +370,18 @@ export default function HistoryScreen() {
         return;
       }
 
+      setParkingOkEntries(entries);
+
+      try {
+        const loadedHomeLocations = await loadHomeLocations();
+        setHomeLocations(loadedHomeLocations);
+      } catch (homeError) {
+        console.error(
+          "[LPD][HISTORY] No se pudieron cargar las relaciones HomeOK:",
+          homeError
+        );
+      }
+
       console.log("[LPD][PARKING-QUEUE] Lectura aplicada", {
         requestVersion,
         entries: entries.length,
@@ -390,7 +435,7 @@ export default function HistoryScreen() {
       focusInteractionRef.current =
         blurSearchAfterNavigation;
 
-      setSearchQuery("");
+      updateSearchQuery("");
 
       const loadHistoryDateFilter = async () => {
         try {
@@ -767,7 +812,7 @@ export default function HistoryScreen() {
   function handleDetailBack() {
     // LIMPIAR BUSCADOR AL VOLVER DEL DETALLE:
     // evita conservar la matrícula buscada y dejar el teclado abierto.
-    setSearchQuery("");
+    updateSearchQuery("");
     searchInputRef.current?.blur();
     Keyboard.dismiss();
     setSelectedPlate(null);
@@ -1148,7 +1193,7 @@ export default function HistoryScreen() {
               }
 
               setSelectedPlate(null);
-              setSearchQuery("");
+              updateSearchQuery("");
 
               addAlert(
                 parkingCleanupFailed
@@ -1286,7 +1331,7 @@ export default function HistoryScreen() {
                   setDeletingForDeletion(
                     new Set()
                   );
-                  setSearchQuery("");
+                  updateSearchQuery("");
                   deletionFadeAnim.setValue(1);
 
                   addAlert(
@@ -1666,6 +1711,7 @@ export default function HistoryScreen() {
               <View className="flex-row items-center justify-between gap-3">
                 <View className="flex-1">
                   <TouchableOpacity
+                    disabled={isParkingOkCommand}
                     delayLongPress={500}
                     onLongPress={() => {
                       void copySelectedPlate();
@@ -1702,9 +1748,15 @@ export default function HistoryScreen() {
                       ? "detección"
                       : "detecciones"}
                   </Text>
+                  {isParkingOkCommand && (
+                    <Text className="text-xs text-muted mt-1">
+                      Registro Parking OK · gestión específica pendiente
+                    </Text>
+                  )}
                 </View>
 
                 <TouchableOpacity
+                  disabled={isParkingOkCommand}
                   onPress={() =>
                     duplicateRecord(
                       selectedPlate
@@ -1785,7 +1837,10 @@ export default function HistoryScreen() {
                   );
 
                 return (
-                  <View className="bg-surface rounded-2xl p-4 mb-3 border border-border">
+                  <View
+                    pointerEvents="auto"
+                    className="bg-surface rounded-2xl p-4 mb-3 border border-border"
+                  >
                     {/* DUPLICATE HIGHLIGHT */}
                     {highlightedEntryId === item.id && (
                       <Animated.View
@@ -1813,6 +1868,7 @@ export default function HistoryScreen() {
                       </Text>
 
                       <TouchableOpacity
+                        disabled={isParkingOkCommand}
                         onPress={() =>
                           deleteDetection(
                             item.id
@@ -1836,6 +1892,7 @@ export default function HistoryScreen() {
 
                         <View className="flex-row items-center gap-2 mt-1">
                           <TouchableOpacity
+                            disabled={isParkingOkCommand}
                             onPress={() =>
                               openDateEditor(
                                 item.id,
@@ -1855,6 +1912,7 @@ export default function HistoryScreen() {
                           </TouchableOpacity>
 
                           <TouchableOpacity
+                            disabled={isParkingOkCommand}
                             onPress={() =>
                               openDateEditor(
                                 item.id,
@@ -1915,6 +1973,7 @@ export default function HistoryScreen() {
                           </TouchableOpacity>
 
                           <TouchableOpacity
+                            disabled={isParkingOkCommand}
                             onPress={() =>
                               editLocationOnMap(
                                 item.id,
@@ -1975,6 +2034,7 @@ export default function HistoryScreen() {
                           </View>
 
                           <TouchableOpacity
+                            disabled={isParkingOkCommand}
                             onPress={() =>
                               openParkingEditor(item)
                             }
@@ -2024,8 +2084,8 @@ export default function HistoryScreen() {
       endDate.setHours(23, 59, 59, 999);
     }
 
-    const filteredEntries = plates.filter((entry) => {
-      const entryDate = new Date(entry.timestamp);
+    const matchesDateFilter = (timestamp: number) => {
+      const entryDate = new Date(timestamp);
 
       if (startDate && entryDate < startDate) {
         return false;
@@ -2036,14 +2096,44 @@ export default function HistoryScreen() {
       }
 
       return true;
-    });
+    };
+
+    const filteredEntries = plates.filter((entry) =>
+      matchesDateFilter(entry.timestamp)
+    );
+
+    const parkingOkEntriesByDate = parkingOkEntries.filter((entry) =>
+      matchesDateFilter(entry.timestamp)
+    );
+
+    const commandEntries: LicensePlateEntry[] =
+      isParkingOkCommand
+        ? filterParkingOkEntriesByHistoryCommand(
+            parkingOkEntriesByDate,
+            historyCommand,
+            homeLocations
+          ).map((entry) => ({
+            id: entry.id,
+            licensePlate: entry.licensePlate,
+            timestamp: entry.timestamp,
+            confidence: "high",
+            ...(entry.location !== undefined
+              ? { location: entry.location }
+              : {}),
+            parkingLocation: "parking_ok",
+          }))
+        : filterEntriesByHistoryCommand(
+            filteredEntries,
+            historyCommand
+          );
 
     const filteredGrouped = groupLicensePlates(
-      [...filteredEntries].sort(
+      [...commandEntries].sort(
         (a, b) => b.timestamp - a.timestamp
       ),
       true
     ).filter((item) =>
+      isCommandMode ||
       item.licensePlate
         .toUpperCase()
         .includes(searchQuery.toUpperCase())
@@ -2085,9 +2175,7 @@ export default function HistoryScreen() {
                   ref={searchInputRef}
                   value={searchQuery}
                   onChangeText={(text) =>
-                    setSearchQuery(
-                      text.toUpperCase()
-                    )
+                    updateSearchQuery(text)
                   }
                   placeholder="Buscar matrícula..."
                   autoCapitalize="characters"
@@ -2101,11 +2189,12 @@ export default function HistoryScreen() {
                   style={{
                     height: 50,
                     borderWidth: 2,
-                    borderColor:
-                      searchQuery.trim() &&
-                      !/^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$/.test(
-                        searchQuery
-                      )
+                    borderColor: isCommandMode
+                      ? colors.primary
+                      : searchQuery.trim() &&
+                        !/^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$/.test(
+                          searchQuery
+                        )
                         ? "#EF4444"
                         : colors.border,
                     borderRadius: 8,
@@ -2122,7 +2211,7 @@ export default function HistoryScreen() {
                 {searchQuery && (
                   <TouchableOpacity
                     onPress={() => {
-                      setSearchQuery("");
+                      updateSearchQuery("");
                       Keyboard.dismiss();
                     }}
                     className="absolute right-3 top-1/2 -translate-y-1/2"
@@ -2365,11 +2454,11 @@ export default function HistoryScreen() {
                         item
                       )
                     }
-                    onLongPress={() =>
-                      handleLongPress(
-                        item.licensePlate
-                      )
-                    }
+                    onLongPress={() => {
+                      if (!isParkingOkCommand) {
+                        handleLongPress(item.licensePlate);
+                      }
+                    }}
                     className={`flex-row items-center justify-between p-4 rounded-lg mb-2 border ${
                       isSelectedForDeletion
                         ? "bg-error/10"
@@ -3129,7 +3218,7 @@ export default function HistoryScreen() {
             setCapturedLocation(
               null
             );
-            setSearchQuery("");
+            updateSearchQuery("");
           } catch (error) {
             console.error(
               "Error al registrar matrícula:",

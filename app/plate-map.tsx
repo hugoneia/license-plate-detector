@@ -39,6 +39,14 @@ import {
 import { useAlerts } from "@/hooks/use-alerts";
 import { useAppDialog } from "@/hooks/use-app-dialog";
 import { usePlates } from "@/lib/plate-context";
+import {
+  filterEntriesByHistoryCommand,
+  filterParkingOkEntriesByHistoryCommand,
+  getHistoryCommand,
+  getHistorySearchQuery,
+  isValidGpsLocation,
+  normalizeHistoryPlate,
+} from "@/lib/history-command-filter";
 import type { LicensePlateEntry, GeoLocation } from "@/types/license-plate";
 import type { ExclusionZonesConfig } from "@/types/exclusion-zone";
 import { isInAnyExclusionZone } from "@/types/exclusion-zone";
@@ -1070,15 +1078,15 @@ export default function PlateMapScreen() {
           loadedParkingOkEntries
         );
 
+        let loadedHomeLocations: HomeLocation[] = [];
+
         const storedSpecialOptions = await AsyncStorage.getItem(
           SPECIAL_OPTIONS_STORAGE_KEY
         );
         setSpecialOptionsEnabled(storedSpecialOptions === "true");
 
         try {
-          const loadedHomeLocations =
-            await loadHomeLocations();
-
+          loadedHomeLocations = await loadHomeLocations();
           setHomeLocations(loadedHomeLocations);
         } catch (homeError) {
           setHomeLocations([]);
@@ -1146,10 +1154,78 @@ export default function PlateMapScreen() {
             );
           }
         } else {
-          const filteredByDate =
-            await filterEntriesByHistoryDate(entries);
+          const command = getHistoryCommand(
+            getHistorySearchQuery()
+          );
 
-          setFilteredEntries(filteredByDate);
+          if (command === "OK" || command === "HOME") {
+            const parkingOkAsEntries: LicensePlateEntry[] =
+              loadedParkingOkEntries.map((entry) => ({
+                id: entry.id,
+                licensePlate: entry.licensePlate,
+                timestamp: entry.timestamp,
+                confidence: "high",
+                ...(entry.location !== undefined
+                  ? { location: entry.location }
+                  : {}),
+                parkingLocation: "parking_ok",
+              }));
+
+            const parkingOkByDate =
+              await filterEntriesByHistoryDate(
+                parkingOkAsEntries
+              );
+
+            const parkingOkIdsByDate = new Set(
+              parkingOkByDate.map((entry) => entry.id)
+            );
+
+            const selectedParkingOk =
+              filterParkingOkEntriesByHistoryCommand(
+                loadedParkingOkEntries.filter((entry) =>
+                  parkingOkIdsByDate.has(entry.id)
+                ),
+                command,
+                loadedHomeLocations
+              );
+
+            const mapEntries: MapLicensePlateEntry[] =
+              selectedParkingOk.map((entry) => ({
+                id: entry.id,
+                licensePlate: entry.licensePlate,
+                timestamp: entry.timestamp,
+                confidence: "high",
+                location: entry.location,
+                parkingLocation: "parking_ok",
+                isHome: loadedHomeLocations.some(
+                  (home) =>
+                    normalizeHistoryPlate(home.licensePlate) ===
+                      normalizeHistoryPlate(entry.licensePlate) &&
+                    home.parkingOkEntryId === entry.id
+                ),
+              }));
+
+            setFilteredEntries(
+              mapEntries.filter((entry) =>
+                isValidGpsLocation(entry.location)
+              )
+            );
+          } else {
+            const filteredByDate =
+              await filterEntriesByHistoryDate(entries);
+
+            const filteredByCommand =
+              filterEntriesByHistoryCommand(
+                filteredByDate,
+                command
+              );
+
+            setFilteredEntries(
+              filteredByCommand.filter((entry) =>
+                isValidGpsLocation(entry.location)
+              )
+            );
+          }
           setSelectedPlateParam(null);
           setShowParkingOk(false);
           setIsSearchResultActive(false);
