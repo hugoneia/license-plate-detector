@@ -40,6 +40,7 @@ import { useAlerts } from "@/hooks/use-alerts";
 import { useAppDialog } from "@/hooks/use-app-dialog";
 import { usePlates } from "@/lib/plate-context";
 import {
+  combineParkingOkHistoryEntries,
   filterEntriesByHistoryCommand,
   filterParkingOkEntriesByHistoryCommand,
   getHistoryCommand,
@@ -1159,42 +1160,30 @@ export default function PlateMapScreen() {
           );
 
           if (command === "OK" || command === "HOME") {
-            const parkingOkAsEntries: LicensePlateEntry[] =
-              loadedParkingOkEntries.map((entry) => ({
-                id: entry.id,
-                licensePlate: entry.licensePlate,
-                timestamp: entry.timestamp,
-                confidence: "high",
-                ...(entry.location !== undefined
-                  ? { location: entry.location }
-                  : {}),
-                parkingLocation: "parking_ok",
-              }));
-
-            const parkingOkByDate =
-              await filterEntriesByHistoryDate(
-                parkingOkAsEntries
+            const parkingOkCommandEntries =
+              combineParkingOkHistoryEntries(
+                entries,
+                loadedParkingOkEntries
               );
-
-            const parkingOkIdsByDate = new Set(
-              parkingOkByDate.map((entry) => entry.id)
-            );
 
             const selectedParkingOk =
               filterParkingOkEntriesByHistoryCommand(
-                loadedParkingOkEntries.filter((entry) =>
-                  parkingOkIdsByDate.has(entry.id)
-                ),
+                parkingOkCommandEntries,
                 command,
                 loadedHomeLocations
               );
 
+            const parkingOkByDate =
+              await filterEntriesByHistoryDate(
+                selectedParkingOk
+              );
+
             const mapEntries: MapLicensePlateEntry[] =
-              selectedParkingOk.map((entry) => ({
+              parkingOkByDate.map((entry) => ({
                 id: entry.id,
                 licensePlate: entry.licensePlate,
                 timestamp: entry.timestamp,
-                confidence: "high",
+                confidence: entry.confidence,
                 location: entry.location,
                 parkingLocation: "parking_ok",
                 isHome: loadedHomeLocations.some(

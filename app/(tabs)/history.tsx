@@ -42,6 +42,7 @@ import {
 } from "@/constants/parking-types";
 import { groupLicensePlates } from "@/lib/grouping";
 import {
+  combineParkingOkHistoryEntries,
   filterEntriesByHistoryCommand,
   filterParkingOkEntriesByHistoryCommand,
   getHistoryCommand,
@@ -435,7 +436,11 @@ export default function HistoryScreen() {
       focusInteractionRef.current =
         blurSearchAfterNavigation;
 
-      updateSearchQuery("");
+      // Solo persisten los comandos reconocidos.
+      // Las búsquedas normales se limpian como antes al recuperar el foco.
+      if (!getHistoryCommand()) {
+        updateSearchQuery("");
+      }
 
       const loadHistoryDateFilter = async () => {
         try {
@@ -810,9 +815,11 @@ export default function HistoryScreen() {
   }
 
   function handleDetailBack() {
-    // LIMPIAR BUSCADOR AL VOLVER DEL DETALLE:
-    // evita conservar la matrícula buscada y dejar el teclado abierto.
-    updateSearchQuery("");
+    // Conservar solo los comandos reconocidos.
+    // Las búsquedas normales mantienen su limpieza habitual.
+    if (!getHistoryCommand()) {
+      updateSearchQuery("");
+    }
     searchInputRef.current?.blur();
     Keyboard.dismiss();
     setSelectedPlate(null);
@@ -1193,7 +1200,9 @@ export default function HistoryScreen() {
               }
 
               setSelectedPlate(null);
-              updateSearchQuery("");
+              if (!getHistoryCommand()) {
+                updateSearchQuery("");
+              }
 
               addAlert(
                 parkingCleanupFailed
@@ -1331,7 +1340,9 @@ export default function HistoryScreen() {
                   setDeletingForDeletion(
                     new Set()
                   );
-                  updateSearchQuery("");
+                  if (!getHistoryCommand()) {
+                    updateSearchQuery("");
+                  }
                   deletionFadeAnim.setValue(1);
 
                   addAlert(
@@ -2106,22 +2117,19 @@ export default function HistoryScreen() {
       matchesDateFilter(entry.timestamp)
     );
 
+    const parkingOkCommandEntries =
+      combineParkingOkHistoryEntries(
+        filteredEntries,
+        parkingOkEntriesByDate
+      );
+
     const commandEntries: LicensePlateEntry[] =
       isParkingOkCommand
         ? filterParkingOkEntriesByHistoryCommand(
-            parkingOkEntriesByDate,
+            parkingOkCommandEntries,
             historyCommand,
             homeLocations
-          ).map((entry) => ({
-            id: entry.id,
-            licensePlate: entry.licensePlate,
-            timestamp: entry.timestamp,
-            confidence: "high",
-            ...(entry.location !== undefined
-              ? { location: entry.location }
-              : {}),
-            parkingLocation: "parking_ok",
-          }))
+          )
         : filterEntriesByHistoryCommand(
             filteredEntries,
             historyCommand
@@ -3218,7 +3226,9 @@ export default function HistoryScreen() {
             setCapturedLocation(
               null
             );
-            updateSearchQuery("");
+            if (!getHistoryCommand()) {
+              updateSearchQuery("");
+            }
           } catch (error) {
             console.error(
               "Error al registrar matrícula:",

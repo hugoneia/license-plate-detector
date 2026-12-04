@@ -73,6 +73,68 @@ export function isValidGpsLocation(location: unknown): boolean {
   );
 }
 
+export function combineParkingOkHistoryEntries<
+  T extends {
+    id: string;
+    licensePlate: string;
+    timestamp: number;
+    location?: LicensePlateEntry["location"];
+  }
+>(
+  detections: LicensePlateEntry[],
+  parkingOkEntries: T[]
+): LicensePlateEntry[] {
+  // Combina en memoria las detecciones normales de tipo
+  // parking_ok con los registros del almacenamiento específico.
+  // Cuando coinciden matrícula y fecha, conserva el ID específico
+  // para mantener intactos los vínculos HomeOK.
+  const result = detections.filter(
+    (entry) => entry.parkingLocation === "parking_ok"
+  );
+
+  const sourceIndices = new Map<string, number[]>();
+
+  result.forEach((entry, index) => {
+    const key =
+      normalizeHistoryPlate(entry.licensePlate) +
+      "::" +
+      entry.timestamp;
+
+    const indices = sourceIndices.get(key) ?? [];
+    indices.push(index);
+    sourceIndices.set(key, indices);
+  });
+
+  for (const entry of parkingOkEntries) {
+    const key =
+      normalizeHistoryPlate(entry.licensePlate) +
+      "::" +
+      entry.timestamp;
+
+    const matchingIndices = sourceIndices.get(key);
+    const matchingIndex = matchingIndices?.shift();
+
+    const converted: LicensePlateEntry = {
+      id: entry.id,
+      licensePlate: entry.licensePlate,
+      timestamp: entry.timestamp,
+      confidence: "high",
+      ...(entry.location !== undefined
+        ? { location: entry.location }
+        : {}),
+      parkingLocation: "parking_ok",
+    };
+
+    if (matchingIndex !== undefined) {
+      result[matchingIndex] = converted;
+    } else {
+      result.push(converted);
+    }
+  }
+
+  return result;
+}
+
 export function filterEntriesByHistoryCommand(
   entries: LicensePlateEntry[],
   command: HistoryCommand | null
