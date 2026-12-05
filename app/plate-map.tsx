@@ -513,6 +513,9 @@ const MAP_HTML = `
         plainMarkerGroup.clearLayers();
         currentMarkers = [];
 
+        // Actualizar siempre la capa, incluso cuando no hay zonas.
+        window.drawExclusionZones(zones || []);
+
         if (!entries || entries.length === 0) {
           window.ReactNativeWebView.postMessage(
             JSON.stringify({
@@ -620,11 +623,6 @@ const MAP_HTML = `
           currentMarkers.forEach(function(marker) {
             plainMarkerGroup.addLayer(marker);
           });
-        }
-
-        // Dibujar zonas de exclusión si están disponibles
-        if (zones && zones.length > 0) {
-          window.drawExclusionZones(zones);
         }
 
         if (hasValidMarkers) {
@@ -1699,10 +1697,9 @@ export default function PlateMapScreen() {
         fitBoundsRequest;
     }
 
-    const activeZones =
-      exclusionZonesConfig.zones.filter(
-        (z) => z.enabled
-      );
+    const activeZones = exclusionZonesConfig.masterEnabled
+      ? exclusionZonesConfig.zones.filter((z) => z.enabled)
+      : [];
 
     webViewRef.current.injectJavaScript(
       `window.updateMapData(${JSON.stringify(
