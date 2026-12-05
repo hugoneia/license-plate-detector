@@ -123,6 +123,24 @@ const MAP_HTML = `
       width: 100%;
       height: 100%;
     }
+    /* Halo animado de la posición GPS actual. */
+    .gps-current-location-halo {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: gps-current-location-pulse 1.8s ease-out infinite;
+    }
+
+    @keyframes gps-current-location-pulse {
+      0% {
+        transform: scale(0.45);
+        opacity: 0.28;
+      }
+      100% {
+        transform: scale(1.75);
+        opacity: 0;
+      }
+    }
+
   </style>
 </head>
 <body>
@@ -307,73 +325,97 @@ const MAP_HTML = `
       let currentLocationCoordinates = null;
       let currentLocationLayers = [];
 
+      let currentLocationHalo = null;
+      let currentLocationWhiteBorder = null;
+      let currentLocationBlueDot = null;
+
       function drawCurrentLocationMarker() {
-        currentLocationLayers.forEach(function(layer) {
-          map.removeLayer(layer);
-        });
-
-        currentLocationLayers = [];
-
         if (!currentLocationCoordinates) {
+          currentLocationLayers.forEach(function(layer) {
+            map.removeLayer(layer);
+          });
+
+          currentLocationLayers = [];
+          currentLocationHalo = null;
+          currentLocationWhiteBorder = null;
+          currentLocationBlueDot = null;
           return;
         }
 
-        // El tamaño exterior nunca supera el radio del marcador
-        // normal correspondiente al zoom actual.
+        // Los tamaños siguen adaptándose al zoom sin alterar
+        // los radios de los marcadores de matrículas.
         const markerRadius =
           getMarkerRadiusForZoom(map.getZoom());
 
-        const haloRadius = markerRadius;
-        const whiteRadius = Math.max(1, markerRadius * 0.58);
-        const blueRadius = Math.max(0.8, markerRadius * 0.34);
+        // El halo alcanza aproximadamente el doble del radio
+        // habitual durante su expansión.
+        const haloRadius = markerRadius * 1.15;
+        const whiteRadius = Math.max(1.5, markerRadius * 0.87);
+        const blueRadius = Math.max(1.2, markerRadius * 0.51);
 
-        const halo = L.circleMarker(
-          currentLocationCoordinates,
-          {
-            pane: "currentLocationPane",
-            radius: haloRadius,
-            stroke: false,
-            fillColor: "#4285F4",
-            fillOpacity: 0.20,
-            interactive: false
-          }
-        );
+        if (!currentLocationHalo) {
+          currentLocationHalo = L.circleMarker(
+            currentLocationCoordinates,
+            {
+              pane: "currentLocationPane",
+              radius: haloRadius,
+              stroke: false,
+              fillColor: "#4285F4",
+              fillOpacity: 0.20,
+              className: "gps-current-location-halo",
+              interactive: false
+            }
+          );
 
-        const whiteBorder = L.circleMarker(
-          currentLocationCoordinates,
-          {
-            pane: "currentLocationPane",
-            radius: whiteRadius,
-            color: "#FFFFFF",
-            weight: 1.25,
-            opacity: 1,
-            fillColor: "#FFFFFF",
-            fillOpacity: 1,
-            interactive: false
-          }
-        );
+          currentLocationWhiteBorder = L.circleMarker(
+            currentLocationCoordinates,
+            {
+              pane: "currentLocationPane",
+              radius: whiteRadius,
+              color: "#FFFFFF",
+              weight: 1.25,
+              opacity: 1,
+              fillColor: "#FFFFFF",
+              fillOpacity: 1,
+              interactive: false
+            }
+          );
 
-        const blueDot = L.circleMarker(
-          currentLocationCoordinates,
-          {
-            pane: "currentLocationPane",
-            radius: blueRadius,
-            stroke: false,
-            fillColor: "#4285F4",
-            fillOpacity: 1,
-            interactive: false
-          }
-        );
+          currentLocationBlueDot = L.circleMarker(
+            currentLocationCoordinates,
+            {
+              pane: "currentLocationPane",
+              radius: blueRadius,
+              stroke: false,
+              fillColor: "#4285F4",
+              fillOpacity: 1,
+              interactive: false
+            }
+          );
 
-        currentLocationLayers = [
-          halo,
-          whiteBorder,
-          blueDot
-        ];
+          currentLocationLayers = [
+            currentLocationHalo,
+            currentLocationWhiteBorder,
+            currentLocationBlueDot
+          ];
 
-        currentLocationLayers.forEach(function(layer) {
-          layer.addTo(map);
-        });
+          currentLocationLayers.forEach(function(layer) {
+            layer.addTo(map);
+          });
+
+          return;
+        }
+
+        // Actualizar las capas existentes evita reiniciar
+        // la animación cuando llega una nueva lectura GPS.
+        currentLocationHalo.setLatLng(currentLocationCoordinates);
+        currentLocationHalo.setRadius(haloRadius);
+
+        currentLocationWhiteBorder.setLatLng(currentLocationCoordinates);
+        currentLocationWhiteBorder.setRadius(whiteRadius);
+
+        currentLocationBlueDot.setLatLng(currentLocationCoordinates);
+        currentLocationBlueDot.setRadius(blueRadius);
       }
 
       window.setCurrentLocation = function(location) {
