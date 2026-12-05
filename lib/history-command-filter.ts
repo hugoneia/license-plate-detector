@@ -188,28 +188,21 @@ export function filterParkingOkEntriesByHistoryCommand<
   command: HistoryCommand | null,
   homeLocations: HistoryHomeLink[]
 ): T[] {
-  if (command === "OK") {
-    return entries;
-  }
-
-  if (command !== "HOME") {
+  if (command !== "OK" && command !== "HOME") {
     return [];
   }
 
-  const homeEntryIds = new Set(
-    homeLocations
-      .filter((home) => Boolean(home.parkingOkEntryId))
-      .map((home) => home.parkingOkEntryId)
-  );
+  const isHomeEntry = (entry: T) =>
+    homeLocations.some(
+      (home) =>
+        home.parkingOkEntryId === entry.id &&
+        normalizeHistoryPlate(home.licensePlate) ===
+          normalizeHistoryPlate(entry.licensePlate)
+    );
 
-  return entries.filter(
-    (entry) =>
-      homeEntryIds.has(entry.id) &&
-      homeLocations.some(
-        (home) =>
-          home.parkingOkEntryId === entry.id &&
-          normalizeHistoryPlate(home.licensePlate) ===
-            normalizeHistoryPlate(entry.licensePlate)
-      )
-  );
+  if (command === "OK") {
+    return entries.filter((entry) => !isHomeEntry(entry));
+  }
+
+  return entries.filter(isHomeEntry);
 }

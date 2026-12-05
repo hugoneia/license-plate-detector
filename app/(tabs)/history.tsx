@@ -47,6 +47,7 @@ import {
   filterParkingOkEntriesByHistoryCommand,
   getHistoryCommand,
   getHistorySearchQuery,
+  normalizeHistoryPlate,
   setHistorySearchQuery,
 } from "@/lib/history-command-filter";
 import { useAlerts } from "@/hooks/use-alerts";
@@ -59,12 +60,14 @@ import { useGeolocation } from "@/hooks/use-geolocation";
 import {
   addParkingOkEntries,
   loadParkingOkEntries,
+  saveParkingOkEntries,
   removeParkingOkEntriesForPlates,
   subscribeParkingOkChanges,
   type ParkingOkEntry,
 } from "@/lib/parking-ok-storage";
 import {
   loadHomeLocations,
+  saveHomeLocations,
   type HomeLocation,
 } from "@/lib/home-location-storage";
 
@@ -628,12 +631,13 @@ export default function HistoryScreen() {
     if (!gpsEditingId) return;
 
     try {
-      await updatePlate(gpsEditingId, {
-        location: {
-          latitude,
-          longitude,
-        },
-      });
+      const location = { latitude, longitude };
+
+      if (isParkingOkCommand) {
+        await updateParkingOkEntry(gpsEditingId, { location });
+      } else {
+        await updatePlate(gpsEditingId, { location });
+      }
 
       markEditedEntry(gpsEditingId);
 
@@ -676,20 +680,16 @@ export default function HistoryScreen() {
 
     const value = dateEditingValue.trim();
 
-    // El formato debe ser exactamente:
-    // YYYY-MM-DD HH:mm:ss
     const match = value.match(
       /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/
     );
 
     if (!match) {
       setDateEditingError(true);
-
       addAlert(
         "Formato de fecha inválido. Use: YYYY-MM-DD HH:mm:ss",
         "error"
       );
-
       return;
     }
 
@@ -710,23 +710,12 @@ export default function HistoryScreen() {
     const minute = Number(minuteText);
     const second = Number(secondText);
 
-    // Validación básica de hora.
-    if (
-      hour > 23 ||
-      minute > 59 ||
-      second > 59
-    ) {
+    if (hour > 23 || minute > 59 || second > 59) {
       setDateEditingError(true);
-
-      addAlert(
-        "Hora inválida. Use HH:mm:ss",
-        "error"
-      );
-
+      addAlert("Hora inválida. Use HH:mm:ss", "error");
       return;
     }
 
-    // Crear la fecha y comprobar que JavaScript no la ha normalizado.
     const dateObj = new Date(
       year,
       month - 1,
@@ -746,24 +735,24 @@ export default function HistoryScreen() {
       dateObj.getSeconds() !== second
     ) {
       setDateEditingError(true);
-
-      addAlert(
-        "La fecha introducida no es válida",
-        "error"
-      );
-
+      addAlert("La fecha introducida no es válida", "error");
       return;
     }
 
     try {
       const newTimestamp = dateObj.getTime();
 
-      await updatePlate(dateEditingId, {
-        timestamp: newTimestamp,
-      });
+      if (isParkingOkCommand) {
+        await updateParkingOkEntry(dateEditingId, {
+          timestamp: newTimestamp,
+        });
+      } else {
+        await updatePlate(dateEditingId, {
+          timestamp: newTimestamp,
+        });
+      }
 
       markEditedEntry(dateEditingId);
-
       setDateEditingError(false);
 
       addAlert(
@@ -812,6 +801,61 @@ export default function HistoryScreen() {
     returnHighlightPendingRef.current = entryId;
     setHighlightOnReturnEntryId(entryId);
     startEntryHighlight(entryId);
+  }
+
+  async function updateParkingOkEntry(
+    entryId: string,
+    changes: Partial<Pick<ParkingOkEntry, "timestamp" | "location" | "licensePlate">>
+  ): Promise<ParkingOkEntry> {
+    const currentEntries = await loadParkingOkEntries();
+    const entryIndex = currentEntries.findIndex(
+      (entry) => entry.id === entryId
+    );
+
+    if (entryIndex < 0) {
+      throw new Error("No se encontró el registro Parking OK.");
+    }
+
+    const updatedEntry = {
+      ...currentEntries[entryIndex],
+      ...changes,
+    };
+
+    const updatedEntries = [...currentEntries];
+    updatedEntries[entryIndex] = updatedEntry;
+
+    await saveParkingOkEntries(updatedEntries);
+
+    setParkingOkEntries(updatedEntries);
+
+    const normalizedPlates = new Set(
+      updatedEntries.map((entry) =>
+        entry.licensePlate.trim().toUpperCase().replace(/\s+/g, "")
+      )
+    );
+
+    parkingOkPlatesCache = normalizedPlates;
+    setParkingOkPlates(new Set(normalizedPlates));
+
+    setSelectedPlate((current) => {
+      if (!current) return current;
+
+      return {
+        ...current,
+        licensePlate: updatedEntry.licensePlate,
+        entries: current.entries.map((entry) =>
+          entry.id === entryId
+            ? {
+                ...entry,
+                ...updatedEntry,
+                parkingLocation: "parking_ok",
+              }
+            : entry
+        ),
+      };
+    });
+
+    return updatedEntry;
   }
 
   function handleDetailBack() {
@@ -1028,33 +1072,129 @@ export default function HistoryScreen() {
   }
 
   async function saveEditedPlate() {
-    if (
-      !editingPlateId ||
-      !editingText.trim()
-    ) {
+    if (!editingPlateId || !editingText.trim()) {
       return;
     }
 
-    if (
-      !/^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$/i.test(
-        editingText.trim()
-      )
-    ) {
+    const newPlate = editingText.trim().toUpperCase();
+
+    if (!/^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$/i.test(newPlate)) {
       addAlert(
         "Formato de matrícula española inválido",
         "error"
       );
-
       return;
     }
 
     try {
-      await updatePlate(editingPlateId, {
-        licensePlate:
-          editingText.toUpperCase(),
-        parkingLocation:
-          editingParkingLocation,
-      });
+      if (isParkingOkCommand) {
+        const currentEntries = await loadParkingOkEntries();
+        const originalEntry = currentEntries.find(
+          (entry) => entry.id === editingPlateId
+        );
+
+        if (!originalEntry) {
+          throw new Error("No se encontró el registro Parking OK.");
+        }
+
+        const currentHomes = await loadHomeLocations();
+
+        const linkedHomes = currentHomes.filter(
+          (home) => home.parkingOkEntryId === editingPlateId
+        );
+
+        const normalizedNewPlate = newPlate
+          .trim()
+          .toUpperCase()
+          .replace(/\s+/g, "");
+
+        const homePlateConflict = currentHomes.some(
+          (home) =>
+            home.parkingOkEntryId !== editingPlateId &&
+            normalizeHistoryPlate(home.licensePlate) === normalizedNewPlate
+        );
+
+        if (linkedHomes.length > 0 && homePlateConflict) {
+          addAlert(
+            "Ya existe otro domicilio asociado a esa matrícula. No se ha modificado nada.",
+            "error"
+          );
+          return;
+        }
+
+        const updatedEntries = currentEntries.map((entry) =>
+          entry.id === editingPlateId
+            ? { ...entry, licensePlate: newPlate }
+            : entry
+        );
+
+        const updatedHomes = currentHomes.map((home) =>
+          home.parkingOkEntryId === editingPlateId
+            ? { ...home, licensePlate: newPlate }
+            : home
+        );
+
+        let homesWereSaved = false;
+
+        if (linkedHomes.length > 0) {
+          await saveHomeLocations(updatedHomes);
+          homesWereSaved = true;
+        }
+
+        try {
+          await saveParkingOkEntries(updatedEntries);
+        } catch (saveError) {
+          if (homesWereSaved) {
+            try {
+              await saveHomeLocations(currentHomes);
+            } catch (rollbackError) {
+              console.error(
+                "No se pudo restaurar el vínculo HomeOK:",
+                rollbackError
+              );
+            }
+          }
+          throw saveError;
+        }
+
+        setParkingOkEntries(updatedEntries);
+
+        const normalizedPlates = new Set(
+          updatedEntries.map((entry) =>
+            entry.licensePlate.trim().toUpperCase().replace(/\s+/g, "")
+          )
+        );
+
+        parkingOkPlatesCache = normalizedPlates;
+        setParkingOkPlates(new Set(normalizedPlates));
+
+        if (linkedHomes.length > 0) {
+          setHomeLocations(updatedHomes);
+        }
+
+        setSelectedPlate((current) => {
+          if (!current) return current;
+
+          return {
+            ...current,
+            licensePlate: newPlate,
+            entries: current.entries.map((entry) =>
+              entry.id === editingPlateId
+                ? {
+                    ...entry,
+                    licensePlate: newPlate,
+                    parkingLocation: "parking_ok",
+                  }
+                : entry
+            ),
+          };
+        });
+      } else {
+        await updatePlate(editingPlateId, {
+          licensePlate: newPlate,
+          parkingLocation: editingParkingLocation,
+        });
+      }
 
       markEditedEntry(editingPlateId);
 
@@ -1093,28 +1233,71 @@ export default function HistoryScreen() {
 
       const firstEntry = plate.entries[0];
 
+      if (isParkingOkCommand) {
+        const currentEntries = await loadParkingOkEntries();
+        const originalEntry = currentEntries.find(
+          (entry) => entry.id === firstEntry.id
+        );
+
+        if (!originalEntry) {
+          throw new Error("No se encontró el registro Parking OK que se quiere duplicar.");
+        }
+
+        const newEntry: ParkingOkEntry = {
+          ...originalEntry,
+          id: Date.now() + "-" + Math.random().toString(36).slice(2, 11),
+          timestamp: Date.now(),
+        };
+
+        await addParkingOkEntries([newEntry]);
+
+        const duplicatedAsHistoryEntry: LicensePlateEntry = {
+          ...newEntry,
+          confidence: "high",
+          parkingLocation: "parking_ok",
+        };
+
+        if (historyCommand === "OK") {
+          setSelectedPlate((current) =>
+            current
+              ? {
+                  ...current,
+                  count: current.count + 1,
+                  entries: [
+                    duplicatedAsHistoryEntry,
+                    ...current.entries,
+                  ],
+                }
+              : current
+          );
+
+          startEntryHighlight(newEntry.id);
+        }
+
+        if (Platform.OS !== "web") {
+          Haptics.notificationAsync(
+            Haptics.NotificationFeedbackType.Success
+          );
+        }
+
+        addAlert(
+          "Registro Parking OK duplicado con éxito",
+          "success"
+        );
+
+        return;
+      }
+
       const newEntry: LicensePlateEntry = {
-        id: `${Date.now()}-${Math.random()
-          .toString(36)
-          .substr(2, 9)}`,
-
-        licensePlate:
-          firstEntry.licensePlate,
-
+        id: Date.now() + "-" + Math.random().toString(36).slice(2, 11),
+        licensePlate: firstEntry.licensePlate,
         timestamp: Date.now(),
-
-        location:
-          firstEntry.location,
-
-        parkingLocation:
-          firstEntry.parkingLocation,
-
-        confidence:
-          firstEntry.confidence || "high",
+        location: firstEntry.location,
+        parkingLocation: firstEntry.parkingLocation,
+        confidence: firstEntry.confidence || "high",
       };
 
       await addPlate(newEntry);
-
       startEntryHighlight(newEntry.id);
 
       if (Platform.OS !== "web") {
@@ -1144,10 +1327,10 @@ export default function HistoryScreen() {
     entryId: string
   ) {
     showDialog({
-          type: "confirm",
-          title: "Eliminar Detección",
-          message: "¿Estás seguro de que deseas eliminar esta detección?",
-          buttons: [
+      type: "confirm",
+      title: "Eliminar Detección",
+      message: "¿Estás seguro de que deseas eliminar esta detección?",
+      buttons: [
         {
           text: "Cancelar",
           style: "cancel",
@@ -1157,6 +1340,65 @@ export default function HistoryScreen() {
           style: "destructive",
           onPress: async () => {
             try {
+              if (isParkingOkCommand) {
+                const currentEntries = await loadParkingOkEntries();
+                const deletedEntry = currentEntries.find(
+                  (entry) => entry.id === entryId
+                );
+
+                if (!deletedEntry) {
+                  throw new Error("No se encontró el registro Parking OK que se quiere eliminar.");
+                }
+
+                const updatedEntries = currentEntries.filter(
+                  (entry) => entry.id !== entryId
+                );
+
+                const currentHomes = await loadHomeLocations();
+
+                const updatedHomes = currentHomes.filter(
+                  (home) =>
+                    !(
+                      home.parkingOkEntryId === entryId &&
+                      normalizeHistoryPlate(home.licensePlate) ===
+                        normalizeHistoryPlate(deletedEntry.licensePlate)
+                    )
+                );
+
+                const homesChanged =
+                  updatedHomes.length !== currentHomes.length;
+
+                if (homesChanged) {
+                  await saveHomeLocations(updatedHomes);
+                }
+
+                try {
+                  await saveParkingOkEntries(updatedEntries);
+                } catch (saveError) {
+                  if (homesChanged) {
+                    try {
+                      await saveHomeLocations(currentHomes);
+                    } catch (rollbackError) {
+                      console.error(
+                        "No se pudo restaurar el vínculo HomeOK:",
+                        rollbackError
+                      );
+                    }
+                  }
+                  throw saveError;
+                }
+
+                setSelectedPlate(null);
+                await refreshParkingOkState();
+
+                addAlert(
+                  "Registro Parking OK eliminado correctamente",
+                  "success"
+                );
+
+                return;
+              }
+
               const deletedEntry = plates.find(
                 (entry) => entry.id === entryId
               );
@@ -1166,14 +1408,14 @@ export default function HistoryScreen() {
               let parkingCleanupFailed = false;
 
               if (deletedEntry) {
-                const normalizePlate = (plate: string) =>
+                const normalizePlateLocal = (plate: string) =>
                   plate.trim().toUpperCase().replace(/\s+/g, "");
 
                 const plateStillHasDetections = plates.some(
                   (entry) =>
                     entry.id !== entryId &&
-                    normalizePlate(entry.licensePlate) ===
-                      normalizePlate(deletedEntry.licensePlate)
+                    normalizePlateLocal(entry.licensePlate) ===
+                      normalizePlateLocal(deletedEntry.licensePlate)
                 );
 
                 if (!plateStillHasDetections) {
@@ -1185,7 +1427,7 @@ export default function HistoryScreen() {
                     setParkingOkPlates((current) => {
                       const updated = new Set(current);
                       updated.delete(
-                        normalizePlate(deletedEntry.licensePlate)
+                        normalizePlateLocal(deletedEntry.licensePlate)
                       );
                       return updated;
                     });
@@ -1200,6 +1442,7 @@ export default function HistoryScreen() {
               }
 
               setSelectedPlate(null);
+
               if (!getHistoryCommand()) {
                 updateSearchQuery("");
               }
@@ -1224,7 +1467,7 @@ export default function HistoryScreen() {
           },
         },
       ],
-        });
+    });
   }
 
   async function deleteSelectedEntries() {
@@ -1584,6 +1827,7 @@ export default function HistoryScreen() {
                     }}
                   />
 
+                  {!isParkingOkCommand && (
                   <View className="gap-3 mb-4">
                     <Text className="text-sm text-muted">
                       Ubicación de estacionamiento
@@ -1652,6 +1896,7 @@ export default function HistoryScreen() {
                       }
                     )}
                   </View>
+                  )}
 
                   <View className="flex-row gap-3 mt-4">
                     <TouchableOpacity
@@ -1722,7 +1967,6 @@ export default function HistoryScreen() {
               <View className="flex-row items-center justify-between gap-3">
                 <View className="flex-1">
                   <TouchableOpacity
-                    disabled={isParkingOkCommand}
                     delayLongPress={500}
                     onLongPress={() => {
                       void copySelectedPlate();
@@ -1759,15 +2003,10 @@ export default function HistoryScreen() {
                       ? "detección"
                       : "detecciones"}
                   </Text>
-                  {isParkingOkCommand && (
-                    <Text className="text-xs text-muted mt-1">
-                      Registro Parking OK · gestión específica pendiente
-                    </Text>
-                  )}
-                </View>
+
+</View>
 
                 <TouchableOpacity
-                  disabled={isParkingOkCommand}
                   onPress={() =>
                     duplicateRecord(
                       selectedPlate
@@ -1879,7 +2118,6 @@ export default function HistoryScreen() {
                       </Text>
 
                       <TouchableOpacity
-                        disabled={isParkingOkCommand}
                         onPress={() =>
                           deleteDetection(
                             item.id
@@ -1903,7 +2141,6 @@ export default function HistoryScreen() {
 
                         <View className="flex-row items-center gap-2 mt-1">
                           <TouchableOpacity
-                            disabled={isParkingOkCommand}
                             onPress={() =>
                               openDateEditor(
                                 item.id,
@@ -1923,7 +2160,6 @@ export default function HistoryScreen() {
                           </TouchableOpacity>
 
                           <TouchableOpacity
-                            disabled={isParkingOkCommand}
                             onPress={() =>
                               openDateEditor(
                                 item.id,
@@ -1984,7 +2220,6 @@ export default function HistoryScreen() {
                           </TouchableOpacity>
 
                           <TouchableOpacity
-                            disabled={isParkingOkCommand}
                             onPress={() =>
                               editLocationOnMap(
                                 item.id,
