@@ -8,7 +8,7 @@ const themeColors = {
   border: { light: '#E5E7EB', dark: '#334155' },
   success: { light: '#22C55E', dark: '#4ADE80' },
   warning: { light: '#F59E0B', dark: '#FBBF24' },
-  error: { light: '#EF4444', dark: '#F87171' },
+  error: { light: '#EF4444', dark: '#EF4444' },
 };
 
 module.exports = { themeColors };

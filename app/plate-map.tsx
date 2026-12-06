@@ -133,10 +133,10 @@ const MAP_HTML = `
     @keyframes gps-current-location-pulse {
       0% {
         transform: scale(0.45);
-        opacity: 0.28;
+        opacity: 0.48;
       }
       100% {
-        transform: scale(1.75);
+        transform: scale(2.0);
         opacity: 0;
       }
     }
@@ -347,11 +347,11 @@ const MAP_HTML = `
         const markerRadius =
           getMarkerRadiusForZoom(map.getZoom());
 
-        // El halo alcanza aproximadamente el doble del radio
-        // habitual durante su expansión.
-        const haloRadius = markerRadius * 1.15;
+        // Halo ampliado y centro azul ligeramente más grueso.
+        // El diámetro del centro aumenta 1,25 px.
+        const haloRadius = markerRadius * 1.35;
         const whiteRadius = Math.max(1.5, markerRadius * 0.87);
-        const blueRadius = Math.max(1.2, markerRadius * 0.51);
+        const blueRadius = Math.max(1.2, markerRadius * 0.51) + 0.625;
 
         if (!currentLocationHalo) {
           currentLocationHalo = L.circleMarker(
@@ -361,7 +361,7 @@ const MAP_HTML = `
               radius: haloRadius,
               stroke: false,
               fillColor: "#4285F4",
-              fillOpacity: 0.20,
+              fillOpacity: 0.36,
               className: "gps-current-location-halo",
               interactive: false
             }

@@ -269,6 +269,31 @@ export default function HistoryScreen() {
   const updateSearchQuery = useCallback((value: string) => {
     const normalized = value.toUpperCase();
 
+    if (normalized.trim() === "/HELP!") {
+      setSearchQuery("");
+      setHistorySearchQuery("");
+      setIsSelectionMode(false);
+      setSelectedForDeletion(new Set());
+
+      showDialog({
+        type: "info",
+        title: "Comandos disponibles",
+        message: [
+          "/AC! — Acera",
+          "/DF! — Doble fila",
+          "/PM! — Plaza PMR",
+          "/OT! — Otros",
+          "/SD! — Sin definir o sin GPS válido",
+          "/OK! — Parking OK, excluyendo HomeOK",
+          "/HOME! — Solo Parking OK vinculado a HomeOK",
+          "/HELP! — Mostrar esta ayuda",
+        ].join("\n"),
+        buttons: [{ text: "ACEPTAR" }],
+      });
+
+      return;
+    }
+
     setSearchQuery(normalized);
     setHistorySearchQuery(normalized);
 
@@ -276,7 +301,7 @@ export default function HistoryScreen() {
       setIsSelectionMode(false);
       setSelectedForDeletion(new Set());
     }
-  }, []);
+  }, [showDialog]);
 
   const [editingPlateId, setEditingPlateId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
