@@ -164,7 +164,75 @@ const EXCLUSION_ZONES_KEY = "exclusion_zones";
 const APP_VERSION = Constants.expoConfig?.version || "1.0.0";
 const SPECIAL_OPTIONS_STORAGE_KEY = "special_options_visible";
 
+// Campo de contraseña/PIN con icono de ojo para mostrar/ocultar lo escrito.
+// Componente a nivel de módulo (no dentro de SettingsScreen) para que su
+// estado `visible` no se pierda en cada re-render al teclear.
+function PasswordField({
+  value,
+  onChangeText,
+  placeholder,
+  colors,
+  keyboardType,
+  maxLength,
+  centered,
+  accessibilityLabel,
+}: {
+  value: string;
+  onChangeText: (text: string) => void;
+  placeholder: string;
+  colors: { muted: string; border: string; foreground: string; primary: string };
+  keyboardType?: "default" | "number-pad";
+  maxLength?: number;
+  centered?: boolean;
+  accessibilityLabel: string;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <View className="relative justify-center">
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder}
+        placeholderTextColor={colors.muted}
+        selectionColor={colors.primary}
+        selectionHandleColor={colors.primary}
+        keyboardType={keyboardType}
+        maxLength={maxLength}
+        secureTextEntry={!visible}
+        className={
+          centered
+            ? "border border-border rounded-lg px-12 py-3 text-foreground text-center text-base tracking-widest"
+            : "border border-border rounded-lg pl-4 pr-12 py-3 text-foreground"
+        }
+        style={{
+          borderColor: colors.border,
+          color: colors.foreground,
+          ...(centered
+            ? { fontSize: 16, textAlign: "center", textAlignVertical: "center" }
+            : {}),
+        }}
+      />
+      <TouchableOpacity
+        onPress={() => setVisible((v) => !v)}
+        accessibilityRole="button"
+        accessibilityLabel={
+          visible ? `Ocultar ${accessibilityLabel}` : `Mostrar ${accessibilityLabel}`
+        }
+        hitSlop={8}
+        className="absolute right-3"
+      >
+        <MaterialIcons
+          name={visible ? "visibility-off" : "visibility"}
+          size={22}
+          color={colors.muted}
+        />
+      </TouchableOpacity>
+    </View>
+  );
+}
+
 export default function SettingsScreen() {
+
   const { enabled: anonymizationEnabled, setEnabled: setAnonymizationEnabled } = usePlateAnonymization();
   const { addAlert } = useAlerts();
   const { showDialog } = useAppDialog();
@@ -1460,9 +1528,7 @@ export default function SettingsScreen() {
                 <Switch
                   value={lockEnabled}
                   onValueChange={(value) => handleLockToggle(value)}
-                  trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
-                  thumbColor={lockEnabled ? '#007AFF' : '#FFFFFF'}
-                  ios_backgroundColor="#E5E7EB"
+                  trackColor={{ false: colors.border, true: colors.primary }}
                 />
               </View>
               <Text className="text-xs text-muted">Protege la app con PIN de 4 dígitos</Text>
@@ -1475,9 +1541,7 @@ export default function SettingsScreen() {
                 <Switch
                   value={encryptionEnabled}
                   onValueChange={(value) => handleEncryptionToggle(value)}
-                  trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
-                  thumbColor={encryptionEnabled ? '#007AFF' : '#FFFFFF'}
-                  ios_backgroundColor="#E5E7EB"
+                  trackColor={{ false: colors.border, true: colors.primary }}
                 />
               </View>
               <Text className="text-xs text-muted">Cifra las matrículas manteniendo GPS y fechas en texto plano</Text>
@@ -1625,9 +1689,7 @@ export default function SettingsScreen() {
                     addAlert("Error al guardar cambios", "error");
                   });
                 }}
-                trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
-                thumbColor={exclusionZonesConfig.masterEnabled ? '#007AFF' : '#FFFFFF'}
-                ios_backgroundColor="#E5E7EB"
+                trackColor={{ false: colors.border, true: colors.primary }}
               />
             </View>
 
@@ -1659,9 +1721,7 @@ export default function SettingsScreen() {
                           <Switch
                             value={Boolean(zone.enabled)}
                             onValueChange={() => toggleZoneEnabled(zone.id)}
-                            trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
-                            thumbColor={zone.enabled ? '#007AFF' : '#FFFFFF'}
-                            ios_backgroundColor="#E5E7EB"
+                            trackColor={{ false: colors.border, true: colors.primary }}
                           />
                         </View>
                       </View>
@@ -1812,9 +1872,8 @@ export default function SettingsScreen() {
                 onValueChange={(value) => {
                   void setAnonymizationEnabled(value);
                 }}
-                trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
-                thumbColor={anonymizationEnabled ? '#007AFF' : '#FFFFFF'}
-                ios_backgroundColor="#E5E7EB"
+                trackColor={{ false: colors.border, true: colors.primary }}
+                thumbColor="#FFFFFF"
               />
             </View>
           </View>
@@ -2158,32 +2217,28 @@ export default function SettingsScreen() {
                   Introduce un PIN de 4 dígitos para proteger la aplicación.
                 </Text>
                 
-                <TextInput
+                <PasswordField
                   value={pinCode}
                   onChangeText={(text) => setPinCode(text.replace(/\D/g, "").slice(0, 4))}
                   placeholder="Ingresa PIN (4 dígitos)"
-                  placeholderTextColor={colors.muted}
-                  selectionColor={colors.primary}
-                  selectionHandleColor={colors.primary}
+                  colors={colors}
                   keyboardType="number-pad"
                   maxLength={4}
-                  secureTextEntry
-                  className="border border-border rounded-lg px-4 py-3 text-foreground text-center text-base tracking-widest"
-                  style={{ borderColor: colors.border, color: colors.foreground, fontSize: 16, textAlign: 'center', textAlignVertical: 'center' }}
+                  centered
+                  accessibilityLabel="PIN"
+                  key={`pin-${securityStep}-${setupSecurityModal}`}
                 />
 
-                <TextInput
+                <PasswordField
                   value={confirmPin}
                   onChangeText={(text) => setConfirmPin(text.replace(/\D/g, "").slice(0, 4))}
                   placeholder="Confirma el PIN"
-                  placeholderTextColor={colors.muted}
-                  selectionColor={colors.primary}
-                  selectionHandleColor={colors.primary}
+                  colors={colors}
                   keyboardType="number-pad"
                   maxLength={4}
-                  secureTextEntry
-                  className="border border-border rounded-lg px-4 py-3 text-foreground text-center text-base tracking-widest"
-                  style={{ borderColor: colors.border, color: colors.foreground, fontSize: 16, textAlign: 'center', textAlignVertical: 'center' }}
+                  centered
+                  accessibilityLabel="confirmación del PIN"
+                  key={`confirm-pin-${securityStep}-${setupSecurityModal}`}
                 />
 
                 <View className="gap-3 mt-4">
@@ -2232,28 +2287,22 @@ export default function SettingsScreen() {
                   Introduce una contraseña fuerte para cifrar las matrículas. Se cifrará automáticamente el historial existente.
                 </Text>
                 
-                <TextInput
+                <PasswordField
                   value={masterPassword}
                   onChangeText={setMasterPassword}
                   placeholder="Contraseña maestra (mín. 8 caracteres)"
-                  placeholderTextColor={colors.muted}
-                  selectionColor={colors.primary}
-                  selectionHandleColor={colors.primary}
-                  secureTextEntry
-                  className="border border-border rounded-lg px-4 py-3 text-foreground"
-                  style={{ borderColor: colors.border, color: colors.foreground }}
+                  colors={colors}
+                  accessibilityLabel="contraseña maestra"
+                  key={`master-${securityStep}-${setupSecurityModal}`}
                 />
 
-                <TextInput
+                <PasswordField
                   value={confirmMasterPassword}
                   onChangeText={setConfirmMasterPassword}
                   placeholder="Confirma la contraseña maestra"
-                  placeholderTextColor={colors.muted}
-                  selectionColor={colors.primary}
-                  selectionHandleColor={colors.primary}
-                  secureTextEntry
-                  className="border border-border rounded-lg px-4 py-3 text-foreground"
-                  style={{ borderColor: colors.border, color: colors.foreground }}
+                  colors={colors}
+                  accessibilityLabel="confirmación de la contraseña maestra"
+                  key={`confirm-master-${securityStep}-${setupSecurityModal}`}
                 />
 
                 <View className="gap-3 mt-4">
@@ -2404,16 +2453,13 @@ export default function SettingsScreen() {
                   Introduce tu contraseña maestra actual para desactivar el cifrado LOPD y descifrar el historial guardado.
                 </Text>
                 
-                <TextInput
+                <PasswordField
                   value={masterPassword}
                   onChangeText={setMasterPassword}
                   placeholder="Contraseña maestra actual"
-                  placeholderTextColor={colors.muted}
-                  selectionColor={colors.primary}
-                  selectionHandleColor={colors.primary}
-                  secureTextEntry
-                  className="border border-border rounded-lg px-4 py-3 text-foreground"
-                  style={{ borderColor: colors.border, color: colors.foreground }}
+                  colors={colors}
+                  accessibilityLabel="contraseña maestra actual"
+                  key={`verify-master-${securityStep}-${setupSecurityModal}`}
                 />
 
                 <View className="gap-3 mt-4">
@@ -2550,18 +2596,16 @@ export default function SettingsScreen() {
                   Introduce tu PIN actual de 4 dígitos para desactivar el bloqueo de la aplicación.
                 </Text>
                 
-                <TextInput
+                <PasswordField
                   value={pinCode}
                   onChangeText={(text) => setPinCode(text.replace(/\D/g, "").slice(0, 4))}
                   placeholder="PIN actual (4 dígitos)"
-                  placeholderTextColor={colors.muted}
-                  selectionColor={colors.primary}
-                  selectionHandleColor={colors.primary}
+                  colors={colors}
                   keyboardType="number-pad"
                   maxLength={4}
-                  secureTextEntry
-                  className="border border-border rounded-lg px-4 py-3 text-foreground text-center text-base tracking-widest"
-                  style={{ borderColor: colors.border, color: colors.foreground, fontSize: 16, textAlign: 'center', textAlignVertical: 'center' }}
+                  centered
+                  accessibilityLabel="PIN actual"
+                  key={`verify-pin-${securityStep}-${setupSecurityModal}`}
                 />
 
                 <View className="gap-3 mt-4">
