@@ -145,7 +145,7 @@ describe("PARKING_TYPES", () => {
     expect(PARKING_TYPES.parking_movilidad.label).toBe("Plaza PMR");
     expect(PARKING_TYPES.doble_fila.label).toBe("Doble fila");
     expect(PARKING_TYPES.otro_tipo.label).toBe("Otros");
-    expect(PARKING_TYPES.parking_ok.label).toBe("Parking Correcto");
+    expect(PARKING_TYPES.parking_ok.label).toBe("Parking OK");
     expect(PARKING_TYPES.sin_definir.label).toBe("Sin definir");
   });
 

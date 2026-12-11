@@ -72,8 +72,8 @@ export const PARKING_TYPES: Record<ParkingTypeId, ParkingTypeDefinition> = {
   parking_ok: {
     id: "parking_ok",
     code: "OK",
-    label: "Parking Correcto",
-    mapLabel: "Parking Correcto",
+    label: "Parking OK",
+    mapLabel: "Parking OK",
     color: "#22c55e",
     selectable: false,
     showInGeneralMap: false,

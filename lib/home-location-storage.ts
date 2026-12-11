@@ -177,7 +177,7 @@ export async function toggleHomeLocation(
   const normalizedPlate = normalizePlate(licensePlate);
 
   if (!normalizedPlate || !parkingOkEntryId.trim()) {
-    throw new Error("La matrícula y el registro Parking Correcto son obligatorios.");
+    throw new Error("La matrícula y el registro Parking OK son obligatorios.");
   }
 
   const entries = await loadHomeLocations();
