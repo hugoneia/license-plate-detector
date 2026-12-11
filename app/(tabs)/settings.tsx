@@ -281,6 +281,13 @@ export default function SettingsScreen() {
 
   const [showSpecialOptions, setShowSpecialOptions] = useState(false);
   const [specialOptionsLoaded, setSpecialOptionsLoaded] = useState(false);
+  // Puerta de renderizado: mientras alguno de los valores que decide qué
+  // secciones se muestran siga cargando, no se pinta el contenido (ver
+  // `settingsReady` antes del `return`). Así la pestaña se abre ya con
+  // todas las secciones colocadas y nada salta al cargar AsyncStorage.
+  const [securityLoaded, setSecurityLoaded] = useState(false);
+  const [zonesLoaded, setZonesLoaded] = useState(false);
+  const [diagnosticsReady, setDiagnosticsReady] = useState(false);
   const specialOptionsTapCountRef = useRef(0);
   const specialOptionsTapStartRef = useRef<number | null>(null);
   const specialOptionsSavingRef = useRef(false);
@@ -362,6 +369,7 @@ export default function SettingsScreen() {
       addAlert(e?.message || "Error al ejecutar diagnóstico", "error");
     } finally {
       setIsRunningDiag(false);
+      setDiagnosticsReady(true);
     }
   };
 
@@ -469,6 +477,8 @@ export default function SettingsScreen() {
       }
     } catch (error) {
       console.error('Error loading security settings:', error);
+    } finally {
+      setSecurityLoaded(true);
     }
   }
 
@@ -480,6 +490,8 @@ export default function SettingsScreen() {
       }
     } catch (error) {
       console.error("Error loading exclusion zones:", error);
+    } finally {
+      setZonesLoaded(true);
     }
   }
 
@@ -1538,6 +1550,28 @@ export default function SettingsScreen() {
       console.error('Error al cambiar cifrado:', error);
       addAlert('Error al cambiar cifrado', 'error');
     }
+  }
+
+  // No pintar el contenido hasta que todos los valores que deciden qué
+  // secciones existen (opciones especiales, seguridad, zonas de exclusión,
+  // diagnóstico) estén cargados: antes se pintaba con los valores por
+  // defecto (especiales ocultas, sin zonas, diagnóstico vacío) y cada
+  // lectura de AsyncStorage insertaba secciones y empujaba hacia abajo
+  // todo lo que hay debajo de "Datos de registros". El `ScreenContainer`
+  // vacío tiene el mismo safe-area, fondo y padding, así que tampoco
+  // aparece tarde el margen superior: la primera pintura con contenido
+  // ya está colocada en su sitio. Si alguna lectura falla, su `finally`
+  // marca el flag igualmente y la pantalla se abre con los valores por
+  // defecto, sin quedarse en blanco.
+  const settingsReady =
+    specialOptionsLoaded && securityLoaded && zonesLoaded && diagnosticsReady;
+
+  if (!settingsReady) {
+    return (
+      <ScreenContainer className="p-4">
+        <View className="flex-1" />
+      </ScreenContainer>
+    );
   }
 
   return (
