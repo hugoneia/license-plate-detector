@@ -85,6 +85,20 @@ const DELETION_FADE_DURATION = 900;
 // pantalla vacía hasta reiniciar la aplicación.
 let parkingOkPlatesCache = new Set<string>();
 
+// Autocompleta con ceros a la izquierda la cifra de una matrícula
+// europea (XXXXYYY) mientras se escribe: "7M" -> "0007M".
+// Solo actúa cuando la cifra no empieza por "0" y ya aparece la
+// primera consonante; no toca comandos ("/...") ni ningún otro texto.
+const autocompletePlateWithLeadingZeros = (value: string): string => {
+  const match = /^([1-9]\d{0,2})([BCDFGHJKLMNPRSTVWXYZ]{1,3})$/.exec(
+    value
+  );
+  if (!match) {
+    return value;
+  }
+  return `${match[1].padStart(4, "0")}${match[2]}`;
+};
+
 export default function HistoryScreen() {
   const {
     plates,
@@ -211,7 +225,9 @@ export default function HistoryScreen() {
   const [isSelectionMode, setIsSelectionMode] = useState(false);
 
   const updateSearchQuery = useCallback((value: string) => {
-    const normalized = value.toUpperCase();
+    const normalized = autocompletePlateWithLeadingZeros(
+      value.toUpperCase()
+    );
 
     if (normalized.trim() === "/HELP!") {
       setSearchQuery("");
