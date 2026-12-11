@@ -187,16 +187,55 @@ function PasswordField({
   accessibilityLabel: string;
 }) {
   const [visible, setVisible] = useState(false);
+  const inputRef = useRef<TextInput>(null);
+  const wasFocusedRef = useRef(false);
+
+  // Teclado estable al alternar el ojo (Android): al cambiar
+  // `secureTextEntry`, Android cambia el `inputType` nativo del campo y el
+  // IME cambia de teclado (del teclado de contraseña al teclado de texto
+  // plano con sugerencias, o lo cierra y reabre otro). Para que el teclado
+  // sea el mismo con el ojo abierto y cerrado:
+  // - `keyboardType` es siempre explícito y estable: "default" en
+  //   contraseñas de texto y "number-pad" en PIN (antes las contraseñas no
+  //   pasaban `keyboardType` y quedaba `undefined`).
+  // - Con el ojo abierto, en Android se usa `keyboardType="visible-password"`
+  //   (solo Android): es la variante visible del teclado de contraseña
+  //   (`TYPE_TEXT_VARIATION_VISIBLE_PASSWORD`), el mismo teclado que con el
+  //   ojo cerrado pero mostrando el texto en claro, sin sugerencias.
+  // - Si el campo tenía el foco al tocar el ojo, se reenfoca tras el cambio
+  //   para que el teclado no se cierre al recrearse la conexión con el IME.
+  const effectiveKeyboardType: "default" | "number-pad" | "visible-password" =
+    keyboardType === "number-pad"
+      ? "number-pad"
+      : visible && Platform.OS === "android"
+        ? "visible-password"
+        : "default";
+
+  useEffect(() => {
+    if (wasFocusedRef.current) {
+      inputRef.current?.focus();
+    }
+  }, [visible]);
+
   return (
     <View className="relative justify-center">
       <TextInput
+        ref={inputRef}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
         placeholderTextColor={colors.muted}
         selectionColor={colors.primary}
         selectionHandleColor={colors.primary}
-        keyboardType={keyboardType}
+        onFocus={() => {
+          wasFocusedRef.current = true;
+        }}
+        onBlur={() => {
+          wasFocusedRef.current = false;
+        }}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType={effectiveKeyboardType}
         maxLength={maxLength}
         secureTextEntry={!visible}
         className={
@@ -2299,7 +2338,7 @@ export default function SettingsScreen() {
                 <PasswordField
                   value={masterPassword}
                   onChangeText={setMasterPassword}
-                  placeholder="Contraseña maestra (mín. 8 caracteres)"
+                  placeholder="Contraseña maestra (mín. 8)"
                   colors={colors}
                   accessibilityLabel="contraseña maestra"
                   key={`master-${securityStep}-${setupSecurityModal}`}
