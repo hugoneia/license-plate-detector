@@ -627,7 +627,7 @@ export default function CameraScreen() {
       <ScreenContainer className="items-center justify-center gap-4">
         <Text className="text-foreground text-center">Se necesita permiso de cámara</Text>
         <TouchableOpacity onPress={requestPermission} className="bg-primary px-6 py-3 rounded-full">
-          <Text className="text-background font-semibold">Solicitar permiso</Text>
+          <Text className="text-white font-semibold">Solicitar permiso</Text>
         </TouchableOpacity>
       </ScreenContainer>
     );
