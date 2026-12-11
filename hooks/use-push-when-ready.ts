@@ -1,6 +1,10 @@
 import { useCallback, useRef } from "react";
 import { InteractionManager } from "react-native";
-import { useRouter, useRootNavigationState } from "expo-router";
+import {
+  useNavigationContainerRef,
+  useRouter,
+  useRootNavigationState,
+} from "expo-router";
 
 // Tiempo máximo que se espera a que InteractionManager libere sus
 // interacciones antes de navegar igualmente. Un Animated.loop infinito
@@ -48,13 +52,27 @@ function stateHasRoute(
  * - Un tap nuevo sustituye al intento anterior en curso en vez de
  *   descartarse en silencio (patrón de contador).
  * - Verifica tras el push que la ruta cambió y reintenta una vez si no.
+ *
+ * La verificación lee el estado EN VIVO del contenedor de navegación
+ * (navigationContainerRef.current.getState()), no el estado suscrito
+ * (useRootNavigationState): ese estado solo se actualiza cuando la
+ * pantalla que llama re-renderiza, y en cuanto el primer push tiene
+ * éxito esa pantalla queda tapada por la nueva ruta y deja de
+ * re-renderizar, así que el ref conservaría el estado previo al push.
+ * La verificación concluiría (mal) que la ruta no cambió y reintentaría,
+ * empujando una segunda copia de la misma ruta — había que volver dos
+ * veces para cerrar el mapa. Con la lectura en vivo, un solo tap solo
+ * empuja una vez.
  */
 export function usePushWhenReady() {
   const router = useRouter();
   const rootNavigationState = useRootNavigationState();
+  const navigationContainerRef = useNavigationContainerRef();
 
   const rootNavigationStateRef = useRef(rootNavigationState);
   rootNavigationStateRef.current = rootNavigationState;
+  const containerRef = useRef(navigationContainerRef);
+  containerRef.current = navigationContainerRef;
   const navigationAttemptRef = useRef(0);
 
   return useCallback(
@@ -66,15 +84,30 @@ export function usePushWhenReady() {
       const isCurrentAttempt = () =>
         attempt === navigationAttemptRef.current;
 
+      // Estado raíz actual leído en vivo del contenedor, sin depender de
+      // que la pantalla que llama haya re-renderizado. Si el contenedor
+      // aún no está montado, se usa el estado suscrito como respaldo.
+      const getCurrentRootState = (): NavigationStateLike | undefined => {
+        try {
+          const liveState = containerRef.current?.current?.getState() as
+            | NavigationStateLike
+            | undefined;
+          if (liveState) return liveState;
+        } catch {
+          // Contenedor no listo: se usa el estado suscrito de abajo.
+        }
+        return rootNavigationStateRef.current as
+          | NavigationStateLike
+          | undefined;
+      };
+
       const verifyAndRetry = () => {
         if (!isCurrentAttempt()) return;
 
         const expectedRoute = getExpectedRouteName(href);
         if (!expectedRoute) return;
 
-        const state = rootNavigationStateRef.current as
-          | NavigationStateLike
-          | undefined;
+        const state = getCurrentRootState();
         if (stateHasRoute(state, expectedRoute)) return;
 
         if (retried) {
@@ -94,9 +127,7 @@ export function usePushWhenReady() {
           router.push(href);
           setTimeout(() => {
             if (!isCurrentAttempt()) return;
-            const afterRetry = rootNavigationStateRef.current as
-              | NavigationStateLike
-              | undefined;
+            const afterRetry = getCurrentRootState();
             if (!stateHasRoute(afterRetry, expectedRoute)) {
               console.error(
                 "[LPD][NAV] La ruta no cambió tras reintentar el push:",
@@ -114,7 +145,7 @@ export function usePushWhenReady() {
 
         attempts += 1;
 
-        if (!rootNavigationStateRef.current?.key) {
+        if (!getCurrentRootState()?.key) {
           if (attempts < MAX_ATTEMPTS) {
             requestAnimationFrame(attemptNavigation);
           } else {
