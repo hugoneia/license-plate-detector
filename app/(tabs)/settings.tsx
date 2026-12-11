@@ -1460,7 +1460,9 @@ export default function SettingsScreen() {
                 <Switch
                   value={lockEnabled}
                   onValueChange={(value) => handleLockToggle(value)}
-                  trackColor={{ false: colors.border, true: colors.primary }}
+                  trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                  thumbColor={lockEnabled ? '#007AFF' : '#FFFFFF'}
+                  ios_backgroundColor="#E5E7EB"
                 />
               </View>
               <Text className="text-xs text-muted">Protege la app con PIN de 4 dígitos</Text>
@@ -1473,7 +1475,9 @@ export default function SettingsScreen() {
                 <Switch
                   value={encryptionEnabled}
                   onValueChange={(value) => handleEncryptionToggle(value)}
-                  trackColor={{ false: colors.border, true: colors.primary }}
+                  trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                  thumbColor={encryptionEnabled ? '#007AFF' : '#FFFFFF'}
+                  ios_backgroundColor="#E5E7EB"
                 />
               </View>
               <Text className="text-xs text-muted">Cifra las matrículas manteniendo GPS y fechas en texto plano</Text>
@@ -1621,7 +1625,9 @@ export default function SettingsScreen() {
                     addAlert("Error al guardar cambios", "error");
                   });
                 }}
-                trackColor={{ false: colors.border, true: colors.primary }}
+                trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                thumbColor={exclusionZonesConfig.masterEnabled ? '#007AFF' : '#FFFFFF'}
+                ios_backgroundColor="#E5E7EB"
               />
             </View>
 
@@ -1653,7 +1659,9 @@ export default function SettingsScreen() {
                           <Switch
                             value={Boolean(zone.enabled)}
                             onValueChange={() => toggleZoneEnabled(zone.id)}
-                            trackColor={{ false: colors.border, true: colors.primary }}
+                            trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                            thumbColor={zone.enabled ? '#007AFF' : '#FFFFFF'}
+                            ios_backgroundColor="#E5E7EB"
                           />
                         </View>
                       </View>
@@ -1804,8 +1812,9 @@ export default function SettingsScreen() {
                 onValueChange={(value) => {
                   void setAnonymizationEnabled(value);
                 }}
-                trackColor={{ false: colors.border, true: colors.primary }}
-                thumbColor="#FFFFFF"
+                trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                thumbColor={anonymizationEnabled ? '#007AFF' : '#FFFFFF'}
+                ios_backgroundColor="#E5E7EB"
               />
             </View>
           </View>
