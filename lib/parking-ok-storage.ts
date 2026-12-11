@@ -11,6 +11,14 @@ import type { GeoLocation } from "@/types/license-plate";
 
 const PARKING_OK_STORAGE_KEY = "parking_ok_records";
 
+// Marca durable del último cambio de Parking OK (timestamp en ms).
+// La notificación en memoria (notifyParkingOkChanges) solo llega a los
+// listeners registrados en ese instante: si Historial no estaba montado
+// cuando se importó, el aviso se pierde sin replay. Esta marca permite
+// que Historial detecte el cambio al recuperar el foco o al teclear
+// un comando, aunque no hubiera listener registrado.
+const PARKING_OK_CHANGE_VERSION_KEY = "parking_ok_change_version";
+
 type ParkingOkChangeListener = () => void | Promise<void>;
 
 const parkingOkChangeListeners = new Set<ParkingOkChangeListener>();
@@ -67,6 +75,32 @@ function notifyParkingOkChanges(): void {
  */
 export function getParkingOkChangeVersion(): number {
   return parkingOkChangeVersion;
+}
+
+/**
+ * Lee la marca durable del último cambio de Parking OK.
+ * Devuelve 0 si nunca se ha guardado o si el valor no es válido.
+ * Nunca lanza: un fallo de lectura se trata como "sin cambios conocidos".
+ */
+export async function loadParkingOkChangeVersion(): Promise<number> {
+  try {
+    const stored = await AsyncStorage.getItem(PARKING_OK_CHANGE_VERSION_KEY);
+
+    if (!stored) {
+      return 0;
+    }
+
+    const parsed = Number(stored);
+
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch (error) {
+    console.error(
+      "No se pudo leer la versión de cambios de Parking OK:",
+      error
+    );
+
+    return 0;
+  }
 }
 
 /**
@@ -195,10 +229,13 @@ export async function saveParkingOkEntries(
     };
   });
 
-  await AsyncStorage.setItem(
-    PARKING_OK_STORAGE_KEY,
-    JSON.stringify(entriesToStore)
-  );
+  // Se guardan entradas y marca de cambio en la misma operación para
+  // que ningún lector pueda ver las entradas nuevas con la marca
+  // antigua (o viceversa).
+  await AsyncStorage.multiSet([
+    [PARKING_OK_STORAGE_KEY, JSON.stringify(entriesToStore)],
+    [PARKING_OK_CHANGE_VERSION_KEY, String(Date.now())],
+  ]);
 
   notifyParkingOkChanges();
 }
@@ -378,6 +415,9 @@ export async function removeParkingOkEntriesForPlates(
  * No modifica las matrículas detectadas ni la configuración del cifrado.
  */
 export async function clearParkingOkEntries(): Promise<void> {
-  await AsyncStorage.setItem(PARKING_OK_STORAGE_KEY, JSON.stringify([]));
+  await AsyncStorage.multiSet([
+    [PARKING_OK_STORAGE_KEY, JSON.stringify([])],
+    [PARKING_OK_CHANGE_VERSION_KEY, String(Date.now())],
+  ]);
   notifyParkingOkChanges();
 }

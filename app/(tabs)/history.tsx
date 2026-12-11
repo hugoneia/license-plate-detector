@@ -6,7 +6,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import * as Haptics from "expo-haptics";
 import * as Location from "expo-location";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter, useRootNavigationState } from "expo-router";
 import { Linking } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MaterialIcons, Ionicons } from "@expo/vector-icons";
@@ -57,10 +57,10 @@ import { useBackHandler } from "@/hooks/use-back-handler";
 import { usePlates } from "@/lib/plate-context";
 import { usePlateAnonymization } from "@/lib/plate-anonymization-context";
 import { useGeolocation } from "@/hooks/use-geolocation";
-import { usePushWhenReady } from "@/hooks/use-push-when-ready";
 import {
   addParkingOkEntries,
   loadParkingOkEntries,
+  loadParkingOkChangeVersion,
   saveParkingOkEntries,
   removeParkingOkEntriesForPlates,
   subscribeParkingOkChanges,
@@ -95,7 +95,70 @@ export default function HistoryScreen() {
   } = usePlates();
 
   const { getCurrentLocation } = useGeolocation();
-  const pushWhenReady = usePushWhenReady();
+  const router = useRouter();
+  const rootNavigationState = useRootNavigationState();
+
+  const rootNavigationStateRef = useRef(rootNavigationState);
+  rootNavigationStateRef.current = rootNavigationState;
+
+  const navigationPendingRef = useRef(false);
+
+  const pushWhenReady = (href: Parameters<typeof router.push>[0]) => {
+    if (navigationPendingRef.current) return;
+
+    navigationPendingRef.current = true;
+
+    let attempts = 0;
+    const maxAttempts = 120;
+
+    const attemptNavigation = () => {
+      attempts += 1;
+
+      if (!rootNavigationStateRef.current?.key) {
+        if (attempts < maxAttempts) {
+          requestAnimationFrame(attemptNavigation);
+          return;
+        }
+
+        navigationPendingRef.current = false;
+        console.error(
+          "[LPD][NAV] Tiempo agotado esperando al navegador raíz."
+        );
+        return;
+      }
+
+      try {
+        router.push(href);
+
+        console.log(
+          "[LPD][NAV] Navegación solicitada desde Historial"
+        );
+
+        requestAnimationFrame(() => {
+          navigationPendingRef.current = false;
+        });
+      } catch (error) {
+        if (attempts < maxAttempts) {
+          console.warn(
+            "[LPD][NAV] Navegador todavía no preparado; se reintentará",
+            { attempt: attempts }
+          );
+          requestAnimationFrame(attemptNavigation);
+          return;
+        }
+
+        navigationPendingRef.current = false;
+        console.error(
+          "[LPD][NAV] No se pudo abrir la ruta después de varios intentos",
+          error
+        );
+      }
+    };
+
+    InteractionManager.runAfterInteractions(() => {
+      requestAnimationFrame(attemptNavigation);
+    });
+  };
 
   const { addAlert } = useAlerts();
   const { showDialog } = useAppDialog();
@@ -119,6 +182,11 @@ export default function HistoryScreen() {
   const [homeLocations, setHomeLocations] = useState<HomeLocation[]>([]);
   const [specialOptionsEnabled, setSpecialOptionsEnabled] = useState(false);
   const parkingOkLoadVersionRef = useRef(0);
+  // Marca durable del último cambio de Parking OK que este Historial
+  // ya ha cargado. null hasta la primera lectura. Se compara con la
+  // marca guardada en AsyncStorage para detectar cambios ocurridos
+  // mientras no había listener registrado.
+  const parkingOkLoadedVersionRef = useRef<number | null>(null);
 
   const [selectedPlate, setSelectedPlate] =
     useState<GroupedLicensePlate | null>(null);
@@ -324,9 +392,10 @@ export default function HistoryScreen() {
     });
 
     try {
-      const [entries, specialOptions] = await Promise.all([
+      const [entries, specialOptions, storedChangeVersion] = await Promise.all([
         loadParkingOkEntries(),
         AsyncStorage.getItem(SPECIAL_OPTIONS_STORAGE_KEY),
+        loadParkingOkChangeVersion(),
       ]);
 
       if (requestVersion !== parkingOkLoadVersionRef.current) {
@@ -336,6 +405,9 @@ export default function HistoryScreen() {
         });
         return;
       }
+
+      // La lectura aplicada corresponde a esta marca de cambio.
+      parkingOkLoadedVersionRef.current = storedChangeVersion;
 
       setParkingOkEntries(entries);
 
@@ -443,7 +515,34 @@ export default function HistoryScreen() {
 
       loadHistoryDateFilter();
 
-      void refreshParkingOkState();
+      // La notificación en memoria de Parking OK se pierde si Historial
+      // no estaba montado cuando se importó (sin listener registrado
+      // no hay replay). La marca durable en AsyncStorage permite
+      // detectar ese cambio al recuperar el foco y recargar solo
+      // cuando hay algo nuevo; la primera vez se carga siempre.
+      const syncParkingOkIfChanged = async () => {
+        const storedVersion = await loadParkingOkChangeVersion();
+        const loadedVersion = parkingOkLoadedVersionRef.current;
+
+        if (loadedVersion === null || storedVersion !== loadedVersion) {
+          await refreshParkingOkState();
+          return;
+        }
+
+        // Las relaciones HomeOK no tienen marca de cambio propia, así
+        // que se recargan en cada foco para no perder ediciones hechas
+        // en Ajustes mientras Historial no estaba visible.
+        try {
+          setHomeLocations(await loadHomeLocations());
+        } catch (homeError) {
+          console.error(
+            "[LPD][HISTORY] No se pudieron cargar las relaciones HomeOK:",
+            homeError
+          );
+        }
+      };
+
+      void syncParkingOkIfChanged();
 
       return () => {
         blurSearchAfterNavigation.cancel();
@@ -471,6 +570,20 @@ export default function HistoryScreen() {
 
     return unsubscribe;
   }, [refreshParkingOkState]);
+
+  // Teclear /OK! o /HOME! solo filtraba el estado en memoria: si
+  // Parking OK cambió mientras Historial no estaba montado, el aviso
+  // en memoria se perdió y el filtro mostraba datos desactualizados
+  // (o vacíos). Recargar desde AsyncStorage al cambiar el comando
+  // para que el filtro trabaje siempre con lo guardado, incluso si
+  // el usuario ya estaba en Historial y el foco no cambió.
+  useEffect(() => {
+    if (!historyCommand) {
+      return;
+    }
+
+    void refreshParkingOkState();
+  }, [historyCommand, refreshParkingOkState]);
 
   function getRecidivismColor(
     detectionsCount: number,
