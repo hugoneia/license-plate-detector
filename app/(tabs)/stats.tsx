@@ -1,8 +1,8 @@
-import { View, Text, ScrollView, TouchableOpacity, FlatList, InteractionManager } from "react-native";
+import { View, Text, ScrollView, TouchableOpacity, FlatList } from "react-native";
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Haptics from "expo-haptics";
-import { useFocusEffect, useRouter, useRootNavigationState } from "expo-router";
+import { useFocusEffect } from "expo-router";
 import { AppState, type AppStateStatus, Linking, Platform } from "react-native";
 import { MaterialIcons } from "@expo/vector-icons";
 
@@ -10,6 +10,7 @@ import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAppDialog } from "@/hooks/use-app-dialog";
 import { useBackHandler } from "@/hooks/use-back-handler";
+import { usePushWhenReady } from "@/hooks/use-push-when-ready";
 import type { LicensePlateEntry, GroupedLicensePlate } from "@/types/license-plate";
 import {
 groupLicensePlates,
@@ -41,54 +42,7 @@ zones: [],
 });
 
 	const appState = useRef(AppState.currentState);
-	const router = useRouter();
-	const rootNavigationState = useRootNavigationState();
-	const rootNavigationStateRef = useRef(rootNavigationState);
-	rootNavigationStateRef.current = rootNavigationState;
-	const navigationAttemptRef = useRef(0);
-
-	const pushWhenReady = useCallback(
-	  (href: Parameters<typeof router.push>[0]) => {
-	    const attempt = ++navigationAttemptRef.current;
-	    let attempts = 0;
-
-	    const attemptNavigation = () => {
-	      if (attempt !== navigationAttemptRef.current) {
-	        return;
-	      }
-
-	      attempts += 1;
-
-	      if (!rootNavigationStateRef.current?.key) {
-	        if (attempts < 120) {
-	          requestAnimationFrame(attemptNavigation);
-	        } else {
-	          console.error(
-	            "[LPD][NAV] Tiempo agotado esperando al navegador raíz."
-	          );
-	        }
-        return;
-	      }
-
-	      try {
-	        router.push(href);
-	      } catch (error) {
-	        if (attempts < 120) {
-	          requestAnimationFrame(attemptNavigation);
-	          return;
-	        }
-
-	        console.error(
-	          "[LPD][NAV] Error al navegar desde Estadísticas:",
-	          error
-	        );
-	      }
-    };
-
-	    InteractionManager.runAfterInteractions(() => {
-	      requestAnimationFrame(attemptNavigation);
-	    });
-  }, [router]);
+	const pushWhenReady = usePushWhenReady();
 
   const { showDialog } = useAppDialog();
 const colors = useColors();

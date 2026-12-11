@@ -6,7 +6,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import * as Haptics from "expo-haptics";
 import * as Location from "expo-location";
-import { useFocusEffect, useRouter, useRootNavigationState } from "expo-router";
+import { useFocusEffect } from "expo-router";
 import { Linking } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MaterialIcons, Ionicons } from "@expo/vector-icons";
@@ -57,6 +57,7 @@ import { useBackHandler } from "@/hooks/use-back-handler";
 import { usePlates } from "@/lib/plate-context";
 import { usePlateAnonymization } from "@/lib/plate-anonymization-context";
 import { useGeolocation } from "@/hooks/use-geolocation";
+import { usePushWhenReady } from "@/hooks/use-push-when-ready";
 import {
   addParkingOkEntries,
   loadParkingOkEntries,
@@ -94,70 +95,7 @@ export default function HistoryScreen() {
   } = usePlates();
 
   const { getCurrentLocation } = useGeolocation();
-  const router = useRouter();
-  const rootNavigationState = useRootNavigationState();
-
-  const rootNavigationStateRef = useRef(rootNavigationState);
-  rootNavigationStateRef.current = rootNavigationState;
-
-  const navigationPendingRef = useRef(false);
-
-  const pushWhenReady = (href: Parameters<typeof router.push>[0]) => {
-    if (navigationPendingRef.current) return;
-
-    navigationPendingRef.current = true;
-
-    let attempts = 0;
-    const maxAttempts = 120;
-
-    const attemptNavigation = () => {
-      attempts += 1;
-
-      if (!rootNavigationStateRef.current?.key) {
-        if (attempts < maxAttempts) {
-          requestAnimationFrame(attemptNavigation);
-          return;
-        }
-
-        navigationPendingRef.current = false;
-        console.error(
-          "[LPD][NAV] Tiempo agotado esperando al navegador raíz."
-        );
-        return;
-      }
-
-      try {
-        router.push(href);
-
-        console.log(
-          "[LPD][NAV] Navegación solicitada desde Historial"
-        );
-
-        requestAnimationFrame(() => {
-          navigationPendingRef.current = false;
-        });
-      } catch (error) {
-        if (attempts < maxAttempts) {
-          console.warn(
-            "[LPD][NAV] Navegador todavía no preparado; se reintentará",
-            { attempt: attempts }
-          );
-          requestAnimationFrame(attemptNavigation);
-          return;
-        }
-
-        navigationPendingRef.current = false;
-        console.error(
-          "[LPD][NAV] No se pudo abrir la ruta después de varios intentos",
-          error
-        );
-      }
-    };
-
-    InteractionManager.runAfterInteractions(() => {
-      requestAnimationFrame(attemptNavigation);
-    });
-  };
+  const pushWhenReady = usePushWhenReady();
 
   const { addAlert } = useAlerts();
   const { showDialog } = useAppDialog();

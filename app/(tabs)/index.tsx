@@ -113,7 +113,11 @@ export default function CameraScreen() {
   // El indicador pulsa mediante escala, no mediante opacidad:
   // el texto sigue siendo legible incluso con el GPS desactivado.
   useEffect(() => {
-    if (gpsDeviceStatus) {
+    // El pulso solo corre con Cámara enfocada y GPS apagado: con la
+    // pestaña en segundo plano, el Animated.loop infinito retenía el
+    // handle de InteractionManager y dejaba atascados los push de
+    // Historial y Estadísticas tras importar por intent.
+    if (gpsDeviceStatus || !isFocused) {
       gpsPulse.setValue(1);
       return;
     }
@@ -135,7 +139,7 @@ export default function CameraScreen() {
 
     pulse.start();
     return () => pulse.stop();
-  }, [gpsDeviceStatus, gpsPulse]);
+  }, [gpsDeviceStatus, isFocused, gpsPulse]);
 
   // 4️⃣ HOOKS DE SERVICIOS PERSONALIZADOS (Custom Hooks)
   const { addAlert, removeAlert } = useAlerts();
