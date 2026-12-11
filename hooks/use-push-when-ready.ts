@@ -23,9 +23,9 @@ type NavigationStateLike = {
   routes?: Array<{ name?: string; state?: NavigationStateLike }>;
 };
 
-function getExpectedRouteName(
-  href: Parameters<ReturnType<typeof useRouter>["push"]>[0],
-): string | null {
+export type PushHref = Parameters<ReturnType<typeof useRouter>["push"]>[0];
+
+function getExpectedRouteName(href: PushHref): string | null {
   const rawPath = typeof href === "string" ? href : (href.pathname ?? "");
   const path = rawPath.split("?")[0];
   const segments = path
@@ -46,6 +46,44 @@ function stateHasRoute(
 }
 
 /**
+ * El navegador raíz está listo si CUALQUIERA de las dos lecturas de estado
+ * tiene clave. La lectura en vivo (contenedor) es la más fresca, pero tras
+ * un intent en caliente puede no estar disponible en el instante del tap
+ * (el contenedor aún no está montado y su getState() devuelve undefined);
+ * la suscrita (useRootNavigationState) existe en cuanto la pantalla está
+ * montada. Exigir solo la lectura en vivo dejaba el push atascado en el
+ * bucle de espera hasta agotar los 120 intentos sin empujar nunca.
+ */
+export function isNavigationReady(
+  liveState: NavigationStateLike | undefined,
+  subscribedState: NavigationStateLike | undefined,
+): boolean {
+  return Boolean(liveState?.key || subscribedState?.key);
+}
+
+/**
+ * La ruta está presente si CUALQUIERA de las dos lecturas la contiene.
+ * Ninguna lectura es fiable al 100 % en el instante posterior a un intent
+ * en caliente: la en vivo puede estar desactualizada o no existir si el
+ * contenedor se está remontando, y la suscrita solo se actualiza cuando la
+ * pantalla que llama re-renderiza (al quedar tapada por la nueva ruta puede
+ * conservar el estado previo al push). Solo se reintenta cuando las DOS
+ * coinciden en que la ruta no está: así un solo tap no empuja dos veces
+ * (la regresión anterior a be9997d1) ni se pierde el push (la regresión
+ * de be9997d1, que fiaba la verificación solo a la lectura en vivo).
+ */
+export function hasExpectedRoute(
+  liveState: NavigationStateLike | undefined,
+  subscribedState: NavigationStateLike | undefined,
+  routeName: string,
+): boolean {
+  return (
+    stateHasRoute(liveState, routeName) ||
+    stateHasRoute(subscribedState, routeName)
+  );
+}
+
+/**
  * push que no se pierde aunque la navegación se haya reconstruido por un
  * intent o InteractionManager esté retenido por una animación infinita:
  * - Compite runAfterInteractions con un timeout de 300 ms.
@@ -53,16 +91,20 @@ function stateHasRoute(
  *   descartarse en silencio (patrón de contador).
  * - Verifica tras el push que la ruta cambió y reintenta una vez si no.
  *
- * La verificación lee el estado EN VIVO del contenedor de navegación
- * (navigationContainerRef.current.getState()), no el estado suscrito
- * (useRootNavigationState): ese estado solo se actualiza cuando la
- * pantalla que llama re-renderiza, y en cuanto el primer push tiene
- * éxito esa pantalla queda tapada por la nueva ruta y deja de
- * re-renderizar, así que el ref conservaría el estado previo al push.
- * La verificación concluiría (mal) que la ruta no cambió y reintentaría,
- * empujando una segunda copia de la misma ruta — había que volver dos
- * veces para cerrar el mapa. Con la lectura en vivo, un solo tap solo
- * empuja una vez.
+ * La espera de la clave raíz y la verificación leen el estado de DOS
+ * formas y ninguna decide sola (ver isNavigationReady y hasExpectedRoute):
+ * en vivo desde el contenedor (navigationContainerRef.current.getState(),
+ * la más fresca cuando el contenedor está montado) y suscrita
+ * (useRootNavigationState, que existe en cuanto la pantalla está montada).
+ * La lectura en vivo no se llama si el contenedor no está montado: el
+ * getState() delegado de React Navigation registra NOT_INITIALIZED_ERROR
+ * y devuelve undefined en ese caso.
+ *
+ * Además el reintento ya no es un router.push directo: espera otro
+ * VERIFY_DELAY_MS y vuelve a comprobar justo antes de empujar, porque el
+ * primer push viaja por la cola de expo-router y solo se despacha tras un
+ * render; si solo iba lento, la ruta ya habrá aparecido y el reintento no
+ * duplica el mapa.
  */
 export function usePushWhenReady() {
   const router = useRouter();
@@ -76,29 +118,39 @@ export function usePushWhenReady() {
   const navigationAttemptRef = useRef(0);
 
   return useCallback(
-    (href: Parameters<typeof router.push>[0]) => {
+    (href: PushHref) => {
       const attempt = ++navigationAttemptRef.current;
       let attempts = 0;
       let retried = false;
 
-      const isCurrentAttempt = () =>
-        attempt === navigationAttemptRef.current;
+      const isCurrentAttempt = () => attempt === navigationAttemptRef.current;
 
-      // Estado raíz actual leído en vivo del contenedor, sin depender de
-      // que la pantalla que llama haya re-renderizado. Si el contenedor
-      // aún no está montado, se usa el estado suscrito como respaldo.
-      const getCurrentRootState = (): NavigationStateLike | undefined => {
-        try {
-          const liveState = containerRef.current?.current?.getState() as
-            | NavigationStateLike
-            | undefined;
-          if (liveState) return liveState;
-        } catch {
-          // Contenedor no listo: se usa el estado suscrito de abajo.
+      // Estado raíz actual por las dos vías (en vivo + suscrita). La
+      // lectura en vivo solo se intenta si el contenedor está montado.
+      const readStates = (): {
+        liveState: NavigationStateLike | undefined;
+        subscribedState: NavigationStateLike | undefined;
+      } => {
+        let liveState: NavigationStateLike | undefined;
+        const container = containerRef.current?.current;
+        if (container) {
+          try {
+            liveState = container.getState() as NavigationStateLike | undefined;
+          } catch {
+            // Contenedor no listo: se usa solo el estado suscrito.
+          }
         }
-        return rootNavigationStateRef.current as
-          | NavigationStateLike
-          | undefined;
+        return {
+          liveState,
+          subscribedState: rootNavigationStateRef.current as
+            | NavigationStateLike
+            | undefined,
+        };
+      };
+
+      const routeIsPresent = (routeName: string): boolean => {
+        const { liveState, subscribedState } = readStates();
+        return hasExpectedRoute(liveState, subscribedState, routeName);
       };
 
       const verifyAndRetry = () => {
@@ -107,8 +159,7 @@ export function usePushWhenReady() {
         const expectedRoute = getExpectedRouteName(href);
         if (!expectedRoute) return;
 
-        const state = getCurrentRootState();
-        if (stateHasRoute(state, expectedRoute)) return;
+        if (routeIsPresent(expectedRoute)) return;
 
         if (retried) {
           console.error(
@@ -123,21 +174,36 @@ export function usePushWhenReady() {
           "[LPD][NAV] La ruta no cambió tras el push; se reintenta una vez:",
           href,
         );
-        try {
-          router.push(href);
-          setTimeout(() => {
-            if (!isCurrentAttempt()) return;
-            const afterRetry = getCurrentRootState();
-            if (!stateHasRoute(afterRetry, expectedRoute)) {
-              console.error(
-                "[LPD][NAV] La ruta no cambió tras reintentar el push:",
-                href,
-              );
-            }
-          }, VERIFY_DELAY_MS);
-        } catch (error) {
-          console.error("[LPD][NAV] Error al reintentar el push:", error);
-        }
+        // Esperar antes de reintentar y volver a comprobar justo antes de
+        // empujar: el primer push puede seguir en la cola de expo-router.
+        setTimeout(() => {
+          if (!isCurrentAttempt()) return;
+          if (routeIsPresent(expectedRoute)) return;
+
+          const { liveState, subscribedState } = readStates();
+          if (!isNavigationReady(liveState, subscribedState)) {
+            console.error(
+              "[LPD][NAV] El navegador raíz no está listo para reintentar el push:",
+              href,
+            );
+            return;
+          }
+
+          try {
+            router.push(href);
+            setTimeout(() => {
+              if (!isCurrentAttempt()) return;
+              if (!routeIsPresent(expectedRoute)) {
+                console.error(
+                  "[LPD][NAV] La ruta no cambió tras reintentar el push:",
+                  href,
+                );
+              }
+            }, VERIFY_DELAY_MS);
+          } catch (error) {
+            console.error("[LPD][NAV] Error al reintentar el push:", error);
+          }
+        }, VERIFY_DELAY_MS);
       };
 
       const attemptNavigation = () => {
@@ -145,12 +211,17 @@ export function usePushWhenReady() {
 
         attempts += 1;
 
-        if (!getCurrentRootState()?.key) {
+        const { liveState, subscribedState } = readStates();
+        if (!isNavigationReady(liveState, subscribedState)) {
           if (attempts < MAX_ATTEMPTS) {
             requestAnimationFrame(attemptNavigation);
           } else {
             console.error(
               "[LPD][NAV] Tiempo agotado esperando al navegador raíz.",
+              {
+                liveKey: liveState?.key ?? null,
+                subscribedKey: subscribedState?.key ?? null,
+              },
             );
           }
           return;
