@@ -1,14 +1,52 @@
 import { getShareExtensionKey } from "expo-share-intent";
 
 /**
- * Procesa únicamente URLs propias de la extensión de compartir.
+ * Procesa únicamente URLs propias de la extensión de compartir y deep-links
+ * conocidos de la app.
  *
  * En Android, expo-share-intent recibe el ACTION_SEND directamente mediante
  * OnNewIntent. La URI raíz de la aplicación no identifica un CSV: también es
  * la URL normal que Expo Router obtiene al abrir o reactivar la actividad.
  * Tratarla como un intent compartido provoca que Router reconstruya el estado
  * de navegación y vuelva a la pestaña Cámara.
+ *
+ * El arranque en frío ya cae en `(tabs)` por el anchor de `unstable_settings`
+ * en app/_layout.tsx, así que la URI raíz genérica se ignora siempre, también
+ * con `initial === true`: devolver su `path` hacía que Router navegase a `/`
+ * y resolviese el anchor, reconstruyendo el estado de navegación y volviendo
+ * a Cámara en la primera pulsación de pestaña tras importar.
+ *
+ * Por el mismo motivo, cualquier URL que no sea ni de la extensión de
+ * compartir ni un deep-link conocido se ignora en vez de devolverse tal cual:
+ * no hay ninguna otra URL que deba navegar.
  */
+
+// Rutas reales de la app (los grupos entre paréntesis no forman parte de la
+// URL en Expo Router). Se aceptan con y sin el segmento `(tabs)` porque ambas
+// formas resuelven a la misma pantalla.
+const KNOWN_DEEP_LINK_PATHS = new Set([
+  "(tabs)",
+  "(tabs)/index",
+  "(tabs)/history",
+  "(tabs)/stats",
+  "(tabs)/settings",
+  "index",
+  "history",
+  "stats",
+  "settings",
+]);
+
+function toKnownDeepLinkPath(path: string): string | null {
+  const withoutScheme = path.replace(/^licenseplatedetector:\/+/i, "");
+  const queryIndex = withoutScheme.search(/[?#]/);
+  const routePart =
+    queryIndex >= 0 ? withoutScheme.slice(0, queryIndex) : withoutScheme;
+  const suffix = queryIndex >= 0 ? withoutScheme.slice(queryIndex) : "";
+  const normalized = routePart.replace(/^\/+|\/+$/g, "").toLowerCase();
+  if (!KNOWN_DEEP_LINK_PATHS.has(normalized)) return null;
+  return `/${normalized}${suffix}`;
+}
+
 export async function redirectSystemPath({
   path,
   initial,
@@ -33,10 +71,14 @@ export async function redirectSystemPath({
     const isShareExtensionUri = path.includes(
       `dataUrl=${getShareExtensionKey()}`
     );
+    const knownDeepLinkPath = isGenericRootUri
+      ? null
+      : toKnownDeepLinkPath(path);
 
     console.log("[LPD][NAV-DIAG] Clasificación de URL", {
       isGenericRootUri,
       isShareExtensionUri,
+      knownDeepLinkPath,
       initial,
     });
 
@@ -51,21 +93,28 @@ export async function redirectSystemPath({
     }
 
     if (isGenericRootUri) {
-      // No reenviar la URI raíz durante una recepción en caliente. El CSV
+      // No reenviar la URI raíz nunca: ni en caliente ni en frío. El CSV
       // Android se consume exclusivamente desde ShareIntentProvider en el
-      // Root Layout; reenviar esta URI haría que Router navegase al anchor.
-      return traceResult("generic-root-uri", initial ? path : "");
+      // Root Layout, y el arranque en frío ya cae en (tabs) por el anchor;
+      // reenviar esta URI haría que Router navegase al anchor y volviese
+      // a la pestaña Cámara.
+      return traceResult("generic-root-uri", "");
     }
 
-    // Las URLs profundas reales no pertenecen al flujo CSV y deben seguir
-    // siendo procesadas normalmente por Expo Router.
-    return traceResult("deep-link", path);
+    if (knownDeepLinkPath !== null) {
+      return traceResult("deep-link", knownDeepLinkPath);
+    }
+
+    // URL desconocida: no pertenece al flujo CSV ni a ninguna ruta de la
+    // app. Ignorarla en vez de devolverla tal cual, para que Router no
+    // reconstruya el estado de navegación ni resuelva el anchor (tabs).
+    return traceResult("unknown-url", "");
   } catch (error) {
     console.error("[LPD][CSV-DIAG] Error procesando native-intent", error);
     console.error("[LPD][NAV-DIAG] redirectSystemPath fallback", {
       path,
       initial,
     });
-    return initial ? path : "";
+    return "";
   }
 }
