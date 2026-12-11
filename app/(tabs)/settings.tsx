@@ -164,75 +164,7 @@ const EXCLUSION_ZONES_KEY = "exclusion_zones";
 const APP_VERSION = Constants.expoConfig?.version || "1.0.0";
 const SPECIAL_OPTIONS_STORAGE_KEY = "special_options_visible";
 
-// Campo de contraseña/PIN con icono de ojo para mostrar/ocultar lo escrito.
-// Componente a nivel de módulo (no dentro de SettingsScreen) para que su
-// estado `visible` no se pierda en cada re-render al teclear.
-function PasswordField({
-  value,
-  onChangeText,
-  placeholder,
-  colors,
-  keyboardType,
-  maxLength,
-  centered,
-  accessibilityLabel,
-}: {
-  value: string;
-  onChangeText: (text: string) => void;
-  placeholder: string;
-  colors: { muted: string; border: string; foreground: string; primary: string };
-  keyboardType?: "default" | "number-pad";
-  maxLength?: number;
-  centered?: boolean;
-  accessibilityLabel: string;
-}) {
-  const [visible, setVisible] = useState(false);
-  return (
-    <View className="relative justify-center">
-      <TextInput
-        value={value}
-        onChangeText={onChangeText}
-        placeholder={placeholder}
-        placeholderTextColor={colors.muted}
-        selectionColor={colors.primary}
-        selectionHandleColor={colors.primary}
-        keyboardType={keyboardType}
-        maxLength={maxLength}
-        secureTextEntry={!visible}
-        className={
-          centered
-            ? "border border-border rounded-lg px-12 py-3 text-foreground text-center text-base tracking-widest"
-            : "border border-border rounded-lg pl-4 pr-12 py-3 text-foreground"
-        }
-        style={{
-          borderColor: colors.border,
-          color: colors.foreground,
-          ...(centered
-            ? { fontSize: 16, textAlign: "center", textAlignVertical: "center" }
-            : {}),
-        }}
-      />
-      <TouchableOpacity
-        onPress={() => setVisible((v) => !v)}
-        accessibilityRole="button"
-        accessibilityLabel={
-          visible ? `Ocultar ${accessibilityLabel}` : `Mostrar ${accessibilityLabel}`
-        }
-        hitSlop={8}
-        className="absolute right-3"
-      >
-        <MaterialIcons
-          name={visible ? "visibility-off" : "visibility"}
-          size={22}
-          color={colors.muted}
-        />
-      </TouchableOpacity>
-    </View>
-  );
-}
-
 export default function SettingsScreen() {
-
   const { enabled: anonymizationEnabled, setEnabled: setAnonymizationEnabled } = usePlateAnonymization();
   const { addAlert } = useAlerts();
   const { showDialog } = useAppDialog();
@@ -1528,7 +1460,9 @@ export default function SettingsScreen() {
                 <Switch
                   value={lockEnabled}
                   onValueChange={(value) => handleLockToggle(value)}
-                  trackColor={{ false: colors.border, true: colors.primary }}
+                  trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                  thumbColor={lockEnabled ? '#007AFF' : '#FFFFFF'}
+                  ios_backgroundColor="#E5E7EB"
                 />
               </View>
               <Text className="text-xs text-muted">Protege la app con PIN de 4 dígitos</Text>
@@ -1541,7 +1475,9 @@ export default function SettingsScreen() {
                 <Switch
                   value={encryptionEnabled}
                   onValueChange={(value) => handleEncryptionToggle(value)}
-                  trackColor={{ false: colors.border, true: colors.primary }}
+                  trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                  thumbColor={encryptionEnabled ? '#007AFF' : '#FFFFFF'}
+                  ios_backgroundColor="#E5E7EB"
                 />
               </View>
               <Text className="text-xs text-muted">Cifra las matrículas manteniendo GPS y fechas en texto plano</Text>
@@ -1563,8 +1499,8 @@ export default function SettingsScreen() {
                 onPress={exportCSV}
                 disabled={isExporting}
               >
-                <MaterialIcons name="download" size={20} color={colors.background} />
-                <Text className="text-background font-semibold">
+                <MaterialIcons name="download" size={20} color="#FFFFFF" />
+                <Text className="text-white font-semibold">
                   {isExporting ? "Exportando..." : "Exportar CSV"}
                 </Text>
               </TouchableOpacity>
@@ -1578,8 +1514,8 @@ export default function SettingsScreen() {
                 onPress={pickAndValidateCSV}
                 disabled={isImporting || isReadingCSV}
               >
-                <MaterialIcons name="upload" size={20} color={colors.background} />
-                <Text className="text-background font-semibold">
+                <MaterialIcons name="upload" size={20} color="#FFFFFF" />
+                <Text className="text-white font-semibold">
                   {
   isReadingCSV
     ? "Leyendo CSV..."
@@ -1609,8 +1545,8 @@ export default function SettingsScreen() {
                 onPress={exportParkingOkCSV}
                 disabled={isExportingParkingOk}
               >
-                <MaterialIcons name="download" size={20} color={colors.background} />
-                <Text className="text-background font-semibold">
+                <MaterialIcons name="download" size={20} color="#FFFFFF" />
+                <Text className="text-white font-semibold">
                   {isExportingParkingOk ? "Exportando..." : "Exportar CSV"}
                 </Text>
               </TouchableOpacity>
@@ -1624,8 +1560,8 @@ export default function SettingsScreen() {
                 onPress={() => void importParkingOkCSV()}
                 disabled={isImportingParkingOk}
               >
-                <MaterialIcons name="upload" size={20} color={colors.background} />
-                <Text className="text-background font-semibold">
+                <MaterialIcons name="upload" size={20} color="#FFFFFF" />
+                <Text className="text-white font-semibold">
                   {isImportingParkingOk ? "Importando..." : "Importar CSV"}
                 </Text>
               </TouchableOpacity>
@@ -1639,8 +1575,8 @@ export default function SettingsScreen() {
                 onPress={exportHomeLocationsCSV}
                 disabled={isExportingHomeLocations}
               >
-                <MaterialIcons name="download" size={20} color={colors.background} />
-                <Text className="text-background font-semibold">
+                <MaterialIcons name="download" size={20} color="#FFFFFF" />
+                <Text className="text-white font-semibold">
                   {isExportingHomeLocations ? "Exportando..." : "Exportar domicilios"}
                 </Text>
               </TouchableOpacity>
@@ -1654,8 +1590,8 @@ export default function SettingsScreen() {
                 onPress={importHomeLocationsCSV}
                 disabled={isImportingHomeLocations}
               >
-                <MaterialIcons name="upload" size={20} color={colors.background} />
-                <Text className="text-background font-semibold">
+                <MaterialIcons name="upload" size={20} color="#FFFFFF" />
+                <Text className="text-white font-semibold">
                   {isImportingHomeLocations ? "Importando..." : "Importar domicilios"}
                 </Text>
               </TouchableOpacity>
@@ -1689,7 +1625,9 @@ export default function SettingsScreen() {
                     addAlert("Error al guardar cambios", "error");
                   });
                 }}
-                trackColor={{ false: colors.border, true: colors.primary }}
+                trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                thumbColor={exclusionZonesConfig.masterEnabled ? '#007AFF' : '#FFFFFF'}
+                ios_backgroundColor="#E5E7EB"
               />
             </View>
 
@@ -1721,7 +1659,9 @@ export default function SettingsScreen() {
                           <Switch
                             value={Boolean(zone.enabled)}
                             onValueChange={() => toggleZoneEnabled(zone.id)}
-                            trackColor={{ false: colors.border, true: colors.primary }}
+                            trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                            thumbColor={zone.enabled ? '#007AFF' : '#FFFFFF'}
+                            ios_backgroundColor="#E5E7EB"
                           />
                         </View>
                       </View>
@@ -1743,16 +1683,16 @@ export default function SettingsScreen() {
                 className="bg-primary rounded-lg py-2 px-3 flex-row items-center justify-center gap-2"
                 onPress={() => setZonesModalVisible(true)}
               >
-                <MaterialIcons name="add" size={18} color={colors.background} />
-                <Text className="text-background font-semibold text-sm">Añadir zona</Text>
+                <MaterialIcons name="add" size={18} color="#FFFFFF" />
+                <Text className="text-white font-semibold text-sm">Añadir zona</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 className="bg-primary rounded-lg py-2 px-3 flex-row items-center justify-center gap-2"
                 onPress={exportExclusionZonesCSV}
               >
-                <MaterialIcons name="download" size={18} color={colors.background} />
-                <Text className="text-background font-semibold text-sm">Exportar zonas</Text>
+                <MaterialIcons name="download" size={18} color="#FFFFFF" />
+                <Text className="text-white font-semibold text-sm">Exportar zonas</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1760,8 +1700,8 @@ export default function SettingsScreen() {
                 onPress={importExclusionZonesCSV}
                 disabled={isImporting}
               >
-                <MaterialIcons name="upload" size={18} color={colors.background} />
-                <Text className="text-background font-semibold text-sm">
+                <MaterialIcons name="upload" size={18} color="#FFFFFF" />
+                <Text className="text-white font-semibold text-sm">
                   {isImporting ? "Importando..." : "Importar zonas"}
                 </Text>
               </TouchableOpacity>
@@ -1784,8 +1724,8 @@ export default function SettingsScreen() {
                 setSafeDeleteModalVisible(true);
               }}
             >
-              <MaterialIcons name="delete-forever" size={20} color={colors.background} />
-              <Text className="text-background font-semibold">Eliminar registros detecciones</Text>
+              <MaterialIcons name="delete-forever" size={20} color="#FFFFFF" />
+              <Text className="text-white font-semibold">Eliminar registros detecciones</Text>
             </TouchableOpacity>
             {showSpecialOptions && (
               <TouchableOpacity
@@ -1797,8 +1737,8 @@ export default function SettingsScreen() {
                   setSafeDeleteModalVisible(true);
                 }}
               >
-                <MaterialIcons name="delete-forever" size={20} color={colors.background} />
-                <Text className="text-background font-semibold">Eliminar registros parking OK</Text>
+                <MaterialIcons name="delete-forever" size={20} color="#FFFFFF" />
+                <Text className="text-white font-semibold">Eliminar registros parking OK</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -1872,8 +1812,9 @@ export default function SettingsScreen() {
                 onValueChange={(value) => {
                   void setAnonymizationEnabled(value);
                 }}
-                trackColor={{ false: colors.border, true: colors.primary }}
-                thumbColor="#FFFFFF"
+                trackColor={{ false: '#E5E7EB', true: 'rgba(0, 122, 255, 0.35)' }}
+                thumbColor={anonymizationEnabled ? '#007AFF' : '#FFFFFF'}
+                ios_backgroundColor="#E5E7EB"
               />
             </View>
           </View>
@@ -1941,7 +1882,7 @@ export default function SettingsScreen() {
                   void handleImport("add");
                 }}
               >
-                <Text className="text-background font-semibold text-center">Añadir</Text>
+                <Text className="text-white font-semibold text-center">Añadir</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1952,7 +1893,7 @@ export default function SettingsScreen() {
                   setSafeDeleteModalVisible(true);
                 }}
               >
-                <Text className="text-background font-semibold text-center">Sustituir</Text>
+                <Text className="text-white font-semibold text-center">Sustituir</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -2043,7 +1984,7 @@ export default function SettingsScreen() {
                   void handleImport("replace");
                 }}
               >
-                <Text className="text-background font-semibold text-center">
+                <Text className="text-white font-semibold text-center">
                   {deleteAllPending || deleteParkingOkPending
                     ? safeDeleteCounter > 0 ? `Eliminar (${safeDeleteCounter})` : "Eliminar"
                     : safeDeleteCounter > 0 ? `SÍ (${safeDeleteCounter})` : "SÍ"}
@@ -2141,7 +2082,7 @@ export default function SettingsScreen() {
                 className="bg-primary rounded-lg py-3 px-4"
                 onPress={saveOrUpdateZone}
               >
-                <Text className="text-background font-semibold text-center">
+                <Text className="text-white font-semibold text-center">
                   {editingZoneId ? "Actualizar Zona" : "Crear Zona"}
                 </Text>
               </TouchableOpacity>
@@ -2181,7 +2122,7 @@ export default function SettingsScreen() {
               className="bg-error rounded-lg py-3 px-4"
               onPress={() => setErrorModalVisible(false)}
             >
-              <Text className="text-background font-semibold text-center">Aceptar</Text>
+              <Text className="text-white font-semibold text-center">Aceptar</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -2217,28 +2158,32 @@ export default function SettingsScreen() {
                   Introduce un PIN de 4 dígitos para proteger la aplicación.
                 </Text>
                 
-                <PasswordField
+                <TextInput
                   value={pinCode}
                   onChangeText={(text) => setPinCode(text.replace(/\D/g, "").slice(0, 4))}
                   placeholder="Ingresa PIN (4 dígitos)"
-                  colors={colors}
+                  placeholderTextColor={colors.muted}
+                  selectionColor={colors.primary}
+                  selectionHandleColor={colors.primary}
                   keyboardType="number-pad"
                   maxLength={4}
-                  centered
-                  accessibilityLabel="PIN"
-                  key={`pin-${securityStep}-${setupSecurityModal}`}
+                  secureTextEntry
+                  className="border border-border rounded-lg px-4 py-3 text-foreground text-center text-base tracking-widest"
+                  style={{ borderColor: colors.border, color: colors.foreground, fontSize: 16, textAlign: 'center', textAlignVertical: 'center' }}
                 />
 
-                <PasswordField
+                <TextInput
                   value={confirmPin}
                   onChangeText={(text) => setConfirmPin(text.replace(/\D/g, "").slice(0, 4))}
                   placeholder="Confirma el PIN"
-                  colors={colors}
+                  placeholderTextColor={colors.muted}
+                  selectionColor={colors.primary}
+                  selectionHandleColor={colors.primary}
                   keyboardType="number-pad"
                   maxLength={4}
-                  centered
-                  accessibilityLabel="confirmación del PIN"
-                  key={`confirm-pin-${securityStep}-${setupSecurityModal}`}
+                  secureTextEntry
+                  className="border border-border rounded-lg px-4 py-3 text-foreground text-center text-base tracking-widest"
+                  style={{ borderColor: colors.border, color: colors.foreground, fontSize: 16, textAlign: 'center', textAlignVertical: 'center' }}
                 />
 
                 <View className="gap-3 mt-4">
@@ -2265,7 +2210,7 @@ export default function SettingsScreen() {
                       }
                     }}
                   >
-                    <Text className="text-background font-semibold text-center">Guardar PIN</Text>
+                    <Text className="text-white font-semibold text-center">Guardar PIN</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -2287,22 +2232,28 @@ export default function SettingsScreen() {
                   Introduce una contraseña fuerte para cifrar las matrículas. Se cifrará automáticamente el historial existente.
                 </Text>
                 
-                <PasswordField
+                <TextInput
                   value={masterPassword}
                   onChangeText={setMasterPassword}
                   placeholder="Contraseña maestra (mín. 8 caracteres)"
-                  colors={colors}
-                  accessibilityLabel="contraseña maestra"
-                  key={`master-${securityStep}-${setupSecurityModal}`}
+                  placeholderTextColor={colors.muted}
+                  selectionColor={colors.primary}
+                  selectionHandleColor={colors.primary}
+                  secureTextEntry
+                  className="border border-border rounded-lg px-4 py-3 text-foreground"
+                  style={{ borderColor: colors.border, color: colors.foreground }}
                 />
 
-                <PasswordField
+                <TextInput
                   value={confirmMasterPassword}
                   onChangeText={setConfirmMasterPassword}
                   placeholder="Confirma la contraseña maestra"
-                  colors={colors}
-                  accessibilityLabel="confirmación de la contraseña maestra"
-                  key={`confirm-master-${securityStep}-${setupSecurityModal}`}
+                  placeholderTextColor={colors.muted}
+                  selectionColor={colors.primary}
+                  selectionHandleColor={colors.primary}
+                  secureTextEntry
+                  className="border border-border rounded-lg px-4 py-3 text-foreground"
+                  style={{ borderColor: colors.border, color: colors.foreground }}
                 />
 
                 <View className="gap-3 mt-4">
@@ -2429,7 +2380,7 @@ export default function SettingsScreen() {
                       }
                     }}
                   >
-                    <Text className="text-background font-semibold text-center">
+                    <Text className="text-white font-semibold text-center">
                       {masterPassword.length < 8 ? 'Mín. 8 caracteres' : !confirmMasterPassword ? 'Confirma la contraseña' : 'Activar Cifrado'}
                     </Text>
                   </TouchableOpacity>
@@ -2453,13 +2404,16 @@ export default function SettingsScreen() {
                   Introduce tu contraseña maestra actual para desactivar el cifrado LOPD y descifrar el historial guardado.
                 </Text>
                 
-                <PasswordField
+                <TextInput
                   value={masterPassword}
                   onChangeText={setMasterPassword}
                   placeholder="Contraseña maestra actual"
-                  colors={colors}
-                  accessibilityLabel="contraseña maestra actual"
-                  key={`verify-master-${securityStep}-${setupSecurityModal}`}
+                  placeholderTextColor={colors.muted}
+                  selectionColor={colors.primary}
+                  selectionHandleColor={colors.primary}
+                  secureTextEntry
+                  className="border border-border rounded-lg px-4 py-3 text-foreground"
+                  style={{ borderColor: colors.border, color: colors.foreground }}
                 />
 
                 <View className="gap-3 mt-4">
@@ -2574,7 +2528,7 @@ export default function SettingsScreen() {
                       }
                     }}
                   >
-                    <Text className="text-background font-semibold text-center">Confirmar Desactivación</Text>
+                    <Text className="text-white font-semibold text-center">Confirmar Desactivación</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -2596,16 +2550,18 @@ export default function SettingsScreen() {
                   Introduce tu PIN actual de 4 dígitos para desactivar el bloqueo de la aplicación.
                 </Text>
                 
-                <PasswordField
+                <TextInput
                   value={pinCode}
                   onChangeText={(text) => setPinCode(text.replace(/\D/g, "").slice(0, 4))}
                   placeholder="PIN actual (4 dígitos)"
-                  colors={colors}
+                  placeholderTextColor={colors.muted}
+                  selectionColor={colors.primary}
+                  selectionHandleColor={colors.primary}
                   keyboardType="number-pad"
                   maxLength={4}
-                  centered
-                  accessibilityLabel="PIN actual"
-                  key={`verify-pin-${securityStep}-${setupSecurityModal}`}
+                  secureTextEntry
+                  className="border border-border rounded-lg px-4 py-3 text-foreground text-center text-base tracking-widest"
+                  style={{ borderColor: colors.border, color: colors.foreground, fontSize: 16, textAlign: 'center', textAlignVertical: 'center' }}
                 />
 
                 <View className="gap-3 mt-4">
@@ -2631,7 +2587,7 @@ export default function SettingsScreen() {
                       }
                     }}
                   >
-                    <Text className="text-background font-semibold text-center">Confirmar Desactivación</Text>
+                    <Text className="text-white font-semibold text-center">Confirmar Desactivación</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
