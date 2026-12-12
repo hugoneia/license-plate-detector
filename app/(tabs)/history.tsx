@@ -2,8 +2,6 @@ import { AlertsModalLayer } from "@/components/alerts-overlay";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
-import * as FileSystem from "expo-file-system/legacy";
-import * as Sharing from "expo-sharing";
 import * as Haptics from "expo-haptics";
 import * as Location from "expo-location";
 import { useFocusEffect } from "expo-router";
@@ -42,6 +40,8 @@ import {
 } from "@/constants/parking-types";
 import { groupLicensePlates } from "@/lib/grouping";
 import { formatCoords } from "@/lib/format";
+import { serializePlateCsv } from "@/lib/csv-serializers";
+import { shareCsvFile } from "@/lib/share-csv";
 import {
   autocompletePlateWithLeadingZeros,
   normalizePlateCompact,
@@ -1748,65 +1748,24 @@ export default function HistoryScreen() {
         return;
       }
 
-      let csvContent =
-        "MATRÍCULA,FECHA,HORA,LATITUD/LONGITUD,LUGAR\n";
-
-      plates.forEach((entry) => {
-        const date = new Date(
-          entry.timestamp
-        );
-
-        const dateStr =
-          date.toLocaleDateString("es-ES");
-
-        const timeStr =
-          date.toLocaleTimeString("es-ES");
-
-        const locationStr =
-          entry.location === "NO GPS"
-            ? "NO GPS"
-            : `${entry.location?.latitude},${entry.location?.longitude}`;
-
-        // El código procede del catálogo central.
-        const parkingType = getParkingType(
-          entry.parkingLocation
-        );
-
-        const lugarCode =
-          parkingType.code;
-
-        csvContent +=
-          `${entry.licensePlate},${dateStr},${timeStr},${locationStr},${lugarCode}\n`;
+      // Sin comillas en coordenadas, como siempre en Historial
+      // (la exportación de Ajustes sí las pone; no homogeneizar).
+      const csvContent = serializePlateCsv(plates, {
+        quoteCoordinates: false,
+        lugarCode: (entry) => getParkingType(entry.parkingLocation).code,
       });
-
-      const tempPath =
-        `${FileSystem.cacheDirectory}matrículas_${Date.now()}.csv`;
-
-      await FileSystem.writeAsStringAsync(
-        tempPath,
-        csvContent
+      const shared = await shareCsvFile(
+        `matrículas_${Date.now()}.csv`,
+        csvContent,
+        "Exportar Matrículas"
       );
-
-      const isAvailable =
-        await Sharing.isAvailableAsync();
-
-      if (!isAvailable) {
+      if (shared === "unavailable") {
         addAlert(
           "La función de compartir no está disponible en este dispositivo",
           "info"
         );
-
         return;
       }
-
-      await Sharing.shareAsync(
-        tempPath,
-        {
-          mimeType: "text/csv",
-          dialogTitle:
-            "Exportar Matrículas",
-        }
-      );
     } catch (error) {
       console.error(
         "Error al exportar CSV:",

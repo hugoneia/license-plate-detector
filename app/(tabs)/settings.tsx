@@ -6,7 +6,6 @@ import { useFocusEffect } from "expo-router";
 import Constants from "expo-constants";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
-import * as Sharing from "expo-sharing";
 import * as DocumentPicker from "expo-document-picker";
 import Papa from "papaparse";
 import { View, Text, TouchableOpacity, ScrollView, Modal, Pressable, Keyboard, Animated, Platform, Switch, TextInput } from "react-native";
@@ -36,6 +35,14 @@ import type { ExclusionZone, ExclusionZonesConfig } from "@/types/exclusion-zone
 import { validateMasterPassword } from "@/lib/security-validation";
 import { usePlates } from "@/lib/plate-context";
 import { normalizeDecimalCommas } from "@/lib/format";
+import {
+  formatCsvFileTimestamp,
+  hasCsvExtension,
+  serializeExclusionZonesCsv,
+  serializeHomeLocationsCsv,
+  serializePlateCsv,
+} from "@/lib/csv-serializers";
+import { shareCsvFile } from "@/lib/share-csv";
 import { useLock } from "@/lib/lock-context";
 import {
   isValidSpanishPlate,
@@ -644,26 +651,18 @@ export default function SettingsScreen() {
         return;
       }
 
-      let csvContent = "ZONAS,GPS,RADIO\n";
-      exclusionZonesConfig.zones.forEach((zone) => {
-        const gpsCoords = `${zone.latitude.toFixed(6)},${zone.longitude.toFixed(6)}`;
-        csvContent += `${zone.name},"${gpsCoords}",${zone.radiusMeters}\n`;
-      });
-
-      const tempPath = `${FileSystem.cacheDirectory}zonas_exclusion_${Date.now()}.csv`;
-      await FileSystem.writeAsStringAsync(tempPath, csvContent);
-
-      const isAvailable = await Sharing.isAvailableAsync();
-      if (!isAvailable) {
+      const csvContent = serializeExclusionZonesCsv(
+        exclusionZonesConfig.zones
+      );
+      const shared = await shareCsvFile(
+        `zonas_exclusion_${Date.now()}.csv`,
+        csvContent,
+        "Exportar zonas de exclusión"
+      );
+      if (shared === "unavailable") {
         addAlert("La función de compartir no está disponible", "info");
         return;
       }
-
-      await Sharing.shareAsync(tempPath, {
-        mimeType: "text/csv",
-        dialogTitle: "Exportar zonas de exclusión",
-      });
-
       addAlert("Zonas exportadas correctamente", "success");
     } catch (error) {
       console.error("Error al exportar zonas:", error);
@@ -683,7 +682,7 @@ export default function SettingsScreen() {
       const fileName = result.assets[0].name || "";
       
       // Validar extensión .csv
-      if (!fileName.toLowerCase().endsWith(".csv")) {
+      if (!hasCsvExtension(fileName)) {
         addAlert(`El archivo debe tener extensión .csv. Archivo seleccionado: ${fileName}`, "error");
         return;
       }
@@ -821,45 +820,23 @@ export default function SettingsScreen() {
           return;
         }
 
-        let csvContent = "MATRÍCULA,FECHA,HORA,LATITUD/LONGITUD,LUGAR\n";
-
-        plates.forEach((entry) => {
-          const date = new Date(entry.timestamp);
-          const dateStr = date.toLocaleDateString("es-ES");
-          const timeStr = date.toLocaleTimeString("es-ES");
-          
-          // RFC 4180: Coordenadas entre comillas dobles para mantener como una columna
-          const locationStr =
-            entry.location === "NO GPS"
-              ? "NO GPS"
-              : `"${entry.location?.latitude},${entry.location?.longitude}"`;
-          
-          const lugarCode = getParkingType(entry.parkingLocation).code;
-
-          // Cifrar matrícula si está habilitado
-          let plate = entry.licensePlate;
-          if (encryptionEnabled && currentMasterPassword) {
-            plate = encryptPlate(plate, currentMasterPassword);
-          }
-
-          csvContent += `${plate},${dateStr},${timeStr},${locationStr},${lugarCode}\n`;
+        const csvContent = serializePlateCsv(plates, {
+          quoteCoordinates: true,
+          lugarCode: (entry) => getParkingType(entry.parkingLocation).code,
+          plateTransform:
+            encryptionEnabled && currentMasterPassword
+              ? (plate) => encryptPlate(plate, currentMasterPassword)
+              : undefined,
         });
-
-        const tempPath = `${FileSystem.cacheDirectory}matrículas_${Date.now()}.csv`;
-        await FileSystem.writeAsStringAsync(tempPath, csvContent);
-
-        // Compartir
-        const isAvailable = await Sharing.isAvailableAsync();
-        if (!isAvailable) {
+        const shared = await shareCsvFile(
+          `matrículas_${Date.now()}.csv`,
+          csvContent,
+          "Exportar Matrículas"
+        );
+        if (shared === "unavailable") {
           addAlert("La función de compartir no está disponible en este dispositivo", "info");
           return;
         }
-
-        await Sharing.shareAsync(tempPath, {
-          mimeType: "text/csv",
-          dialogTitle: "Exportar Matrículas",
-        });
-        
         addAlert("Archivo exportado correctamente", "success");
       } catch (error) {
         console.error("Error al exportar CSV:", error);
@@ -881,39 +858,20 @@ export default function SettingsScreen() {
         return;
       }
 
-      const now = new Date();
-      const pad = (value: number) => value.toString().padStart(2, "0");
-      const fileDate = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-
-      let csvContent = "MATRÍCULA,FECHA,HORA,LATITUD/LONGITUD,LUGAR\n";
-
-      entries.forEach((entry) => {
-        const date = new Date(entry.timestamp);
-        const dateStr = date.toLocaleDateString("es-ES");
-        const timeStr = date.toLocaleTimeString("es-ES");
-
-        const locationStr =
-          entry.location === "NO GPS"
-            ? "NO GPS"
-            : `"${entry.location?.latitude},${entry.location?.longitude}"`;
-
-        csvContent += `${entry.licensePlate},${dateStr},${timeStr},${locationStr},OK\n`;
+      const fileDate = formatCsvFileTimestamp(new Date());
+      const csvContent = serializePlateCsv(entries, {
+        quoteCoordinates: true,
+        lugarCode: () => "OK",
       });
-
-      const tempPath = `${FileSystem.cacheDirectory}parking-ok_${fileDate}.csv`;
-      await FileSystem.writeAsStringAsync(tempPath, csvContent);
-
-      const isAvailable = await Sharing.isAvailableAsync();
-      if (!isAvailable) {
+      const shared = await shareCsvFile(
+        `parking-ok_${fileDate}.csv`,
+        csvContent,
+        "Exportar parking OK"
+      );
+      if (shared === "unavailable") {
         addAlert("La función de compartir no está disponible en este dispositivo", "info");
         return;
       }
-
-      await Sharing.shareAsync(tempPath, {
-        mimeType: "text/csv",
-        dialogTitle: "Exportar parking OK",
-      });
-
       addAlert("Parking OK exportado correctamente", "success");
     } catch (error) {
       console.error("Error al exportar Parking OK:", error);
@@ -988,27 +946,17 @@ export default function SettingsScreen() {
         return;
       }
 
-      const csvContent = Papa.unparse(rows, {
-        columns: ["MATRÍCULA", "IS_HOME", "LATITUD/LONGITUD"],
-      });
-
-      const now = new Date();
-      const pad = (value: number) => value.toString().padStart(2, "0");
-      const fileDate = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-      const tempPath = `${FileSystem.cacheDirectory}domicilios_${fileDate}.csv`;
-
-      await FileSystem.writeAsStringAsync(tempPath, csvContent);
-
-      if (!(await Sharing.isAvailableAsync())) {
+      const csvContent = serializeHomeLocationsCsv(rows);
+      const fileDate = formatCsvFileTimestamp(new Date());
+      const shared = await shareCsvFile(
+        `domicilios_${fileDate}.csv`,
+        csvContent,
+        "Exportar domicilios"
+      );
+      if (shared === "unavailable") {
         addAlert("La función de compartir no está disponible en este dispositivo", "info");
         return;
       }
-
-      await Sharing.shareAsync(tempPath, {
-        mimeType: "text/csv",
-        dialogTitle: "Exportar domicilios",
-      });
-
       addAlert(
         `Exportados ${rows.length} domicilio${rows.length === 1 ? "" : "s"}` +
           (omitted > 0
@@ -1041,7 +989,7 @@ export default function SettingsScreen() {
       const file = result.assets[0];
       const fileName = file.name || "";
 
-      if (!fileName.toLowerCase().endsWith(".csv")) {
+      if (!hasCsvExtension(fileName)) {
         addAlert("El archivo seleccionado debe tener extensión .csv", "error");
         return;
       }
@@ -1439,7 +1387,7 @@ export default function SettingsScreen() {
 
       const fileName = result.assets[0].name || "";
 
-      if (!fileName.toLowerCase().endsWith(".csv")) {
+      if (!hasCsvExtension(fileName)) {
         setErrorMessage(
           `El archivo debe tener extensión .csv. Archivo seleccionado: ${fileName}`
         );

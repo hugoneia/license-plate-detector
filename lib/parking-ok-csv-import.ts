@@ -14,6 +14,7 @@ import {
   saveHomeLocations,
 } from "@/lib/home-location-storage";
 import { planParkingOkImport, type ParkingOkImportCandidate } from "@/lib/parking-ok-import";
+import { hasCsvExtension } from "./csv-serializers";
 
 let parkingOkImportInProgress = false;
 
@@ -55,7 +56,7 @@ export async function importParkingOkCSV(
         fileName = file.name || "";
       }
 
-      if (!fileName.toLowerCase().endsWith(".csv")) {
+      if (!hasCsvExtension(fileName)) {
         addAlert(
           `El archivo debe tener extensión .csv. Archivo seleccionado: ${fileName}`,
           "error"
