@@ -1,5 +1,6 @@
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
+import { AppState } from "react-native";
 
 /**
  * Escribe el CSV en caché y lo comparte, en el mismo orden que
@@ -25,6 +26,93 @@ const EXPORT_PREFIXES = [
 ];
 const DELETE_AFTER_SHARE_MS = 2 * 60 * 1000;
 const STALE_EXPORT_MS = 10 * 60 * 1000;
+// Al compartir a la propia app (o cancelar tras elegirla), la
+// promesa de Sharing.shareAsync puede no resolverse nunca en
+// Android: el intent vuelve a la misma actividad y no hay
+// resultado que entregar. Sin red de seguridad, el finally de
+// los llamantes no se ejecuta y AJUSTES queda en "Exportando..."
+// bloqueado. Por eso no se espera solo a esa promesa: si la app
+// salió a segundo plano (selector de destino) y volvió a primer
+// plano, se le da una breve gracia para resolverse y, si sigue
+// colgada, la exportación se da por terminada (el resultado es
+// desconocido, y los llamantes ya no anuncian éxito al compartir).
+// El límite absoluto cubre el caso de que ni siquiera haya
+// transición de AppState; con el selector abierto no se puede
+// tocar la pantalla de detrás, así que desbloquear no permite
+// lanzar otra exportación encima.
+const SHARE_RETURN_GRACE_MS = 1000;
+const SHARE_ABSOLUTE_TIMEOUT_MS = 45 * 1000;
+
+type AppStateSubscribe = (
+  listener: (state: string) => void
+) => { remove: () => void };
+
+export function waitForShareToSettle(
+  sharePromise: Promise<void>,
+  subscribeAppState: AppStateSubscribe,
+  options?: { returnGraceMs?: number; absoluteTimeoutMs?: number }
+): Promise<void> {
+  const returnGraceMs = options?.returnGraceMs ?? SHARE_RETURN_GRACE_MS;
+  const absoluteTimeoutMs =
+    options?.absoluteTimeoutMs ?? SHARE_ABSOLUTE_TIMEOUT_MS;
+
+  return new Promise<void>((resolve, reject) => {
+    let finished = false;
+    let leftForeground = false;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const subscription = subscribeAppState((state) => {
+      if (finished) {
+        return;
+      }
+      if (state !== "active") {
+        leftForeground = true;
+        if (graceTimer) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+        return;
+      }
+      if (leftForeground && !graceTimer) {
+        graceTimer = setTimeout(finish, returnGraceMs);
+      }
+    });
+
+    const absoluteTimer = setTimeout(finish, absoluteTimeoutMs);
+
+    function cleanup() {
+      subscription.remove();
+      clearTimeout(absoluteTimer);
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+    }
+
+    function finish() {
+      if (finished) {
+        return;
+      }
+      finished = true;
+      cleanup();
+      resolve();
+    }
+
+    sharePromise.then(
+      () => finish(),
+      (error) => {
+        if (finished) {
+          // Rechazo tardío tras la red de seguridad: ya se
+          // desbloqueó la pantalla, no debe quedar sin manejar.
+          return;
+        }
+        finished = true;
+        cleanup();
+        reject(error);
+      }
+    );
+  });
+}
 
 async function deleteQuietly(path: string): Promise<void> {
   try {
@@ -75,10 +163,13 @@ export async function shareCsvFile(
     if (!isAvailable) {
       return "unavailable";
     }
-    await Sharing.shareAsync(tempPath, {
-      mimeType: "text/csv",
-      dialogTitle,
-    });
+    await waitForShareToSettle(
+      Sharing.shareAsync(tempPath, {
+        mimeType: "text/csv",
+        dialogTitle,
+      }),
+      (listener) => AppState.addEventListener("change", listener)
+    );
     return "shared";
   } finally {
     setTimeout(() => {
