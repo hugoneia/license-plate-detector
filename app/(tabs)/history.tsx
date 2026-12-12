@@ -576,9 +576,19 @@ export default function HistoryScreen() {
 
         // Las relaciones HomeOK no tienen marca de cambio propia, así
         // que se recargan en cada foco para no perder ediciones hechas
-        // en Ajustes mientras Historial no estaba visible.
+        // en Ajustes mientras Historial no estaba visible. El flag de
+        // opciones especiales tampoco toca la marca de Parking OK:
+        // sin releerlo aquí, activarlas en Ajustes (10 toques en la
+        // versión) no hacía aparecer "Parking OK" debajo de "Otros"
+        // en el editor de tipo si Historial ya se había visitado,
+        // hasta reiniciar/importar/teclear /OK!.
         try {
-          setHomeLocations(await loadHomeLocations());
+          const [specialOptions, loadedHomeLocations] = await Promise.all([
+            loadSpecialOptionsVisible(),
+            loadHomeLocations(),
+          ]);
+          setSpecialOptionsEnabled(specialOptions);
+          setHomeLocations(loadedHomeLocations);
         } catch (homeError) {
           console.error(
             "[LPD][HISTORY] No se pudieron cargar las relaciones HomeOK:",

@@ -6,111 +6,127 @@ import {
   readCsvTextWithLimit,
 } from "./csv-size-limit";
 
-const PARKING_OK_SHARE_QUEUE_KEY = "parking_ok_shared_csv_queue";
-// Tumbas de CSV ya resueltos (importados o descartados): el intent
-// nativo podía re-emitirse tarde (recreación de la actividad +
-// refresh de AppState) cuando la cola ya estaba vacía, y la
-// deduplicación contra pendientes ya no lo frenaba: se encolaba
-// otra copia y aparecía un diálogo duplicado debajo. La huella
-// incluye el nombre, así que una exportación nueva (nombre con
-// timestamp) no se bloquea; el mismo archivo re-compartido dentro
-// del TTL se trata como re-emisión.
-const PARKING_OK_RESOLVED_KEYS_KEY = "parking_ok_shared_csv_resolved_keys";
-const RESOLVED_KEY_TTL_MS = 5 * 60_000;
-const RESOLVED_KEYS_MAX = 20;
+/**
+ * CSV de Parking OK compartido por intent: UN SOLO HUECO.
+ *
+ * Simplificación definitiva (2026-12-12). Las capas anteriores
+ * (cola persistente multi-entrada + recuperación en primer plano +
+ * diálogos FIFO imperativo) preservaban cada duplicado que el
+ * intent nativo re-emitía en caliente: el diálogo "CSV recibido"
+ * salía dos veces y, al importar ambas copias, la segunda fallaba
+ * (fichero ya borrado / importación ocupada) y aparecía un tercer
+ * diálogo "No se pudo importar el CSV" con Reintentar/Descartar.
+ * La versión base colapsaba todo eso porque solo había un hueco.
+ *
+ * Ahora hay exactamente un registro persistido:
+ *
+ *   { pending: {id, uri, name, state, createdAt} | null,
+ *     lastResolvedId: string | null, lastResolvedAt: number }
+ *
+ * - `id` es la huella del CONTENIDO (tamaño + hash), sin el nombre:
+ *   la misma emisión con nombre distinto o nulo, o con otra URI,
+ *   es el mismo CSV. (Antes el nombre iba en la huella y una
+ *   re-emisión con nombre distinto/nulo se colaba como CSV nuevo.)
+ * - offer(): si el id coincide con el pendiente o con el último
+ *   resuelto (TTL 5 min), la copia nueva se borra y se devuelve el
+ *   existente: no hay segundo diálogo posible. Si hay OTRO CSV
+ *   pendiente mostrándose/importando, el nuevo no se encola (se
+ *   pierde el multi-CSV, como en la versión base) y se avisa con
+ *   un toast de "ya hay una importación en curso".
+ * - resolve()/claimImport() son idempotentes: resolver dos veces,
+ *   reclamar un id ya resuelto o un fichero que ya no existe cierra
+ *   en silencio, sin diálogo de reintento.
+ * - El diálogo se renderiza desde este estado (ver app/_layout.tsx),
+ *   no con showDialog imperativo: un remount lo vuelve a pintar una
+ *   sola vez y no puede apilar copias.
+ */
 
-type ResolvedShareKey = { key: string; resolvedAt: number };
+const SHARE_SLOT_KEY = "parking_ok_shared_csv_slot";
+// Claves de las versiones con cola multi-entrada y tumbas: se migran
+// al hueco único en la primera lectura y se borran.
+const LEGACY_QUEUE_KEY = "parking_ok_shared_csv_queue";
+const LEGACY_RESOLVED_KEYS_KEY = "parking_ok_shared_csv_resolved_keys";
+const RESOLVED_TTL_MS = 5 * 60_000;
 
-async function readResolvedKeys(now: number): Promise<ResolvedShareKey[]> {
-  try {
-    const stored = await AsyncStorage.getItem(PARKING_OK_RESOLVED_KEYS_KEY);
-    if (!stored) return [];
-    const parsed: unknown = JSON.parse(stored);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is ResolvedShareKey =>
-        typeof item === "object" &&
-        item !== null &&
-        typeof (item as ResolvedShareKey).key === "string" &&
-        typeof (item as ResolvedShareKey).resolvedAt === "number" &&
-        now - (item as ResolvedShareKey).resolvedAt < RESOLVED_KEY_TTL_MS
-    );
-  } catch {
-    return [];
-  }
-}
-
-async function writeResolvedKeys(keys: ResolvedShareKey[]): Promise<void> {
-  const trimmed = keys.slice(-RESOLVED_KEYS_MAX);
-  if (trimmed.length === 0) {
-    await AsyncStorage.removeItem(PARKING_OK_RESOLVED_KEYS_KEY);
-  } else {
-    await AsyncStorage.setItem(
-      PARKING_OK_RESOLVED_KEYS_KEY,
-      JSON.stringify(trimmed)
-    );
-  }
-}
-
-async function registerResolvedKey(contentKey: string): Promise<void> {
-  const now = Date.now();
-  const keys = (await readResolvedKeys(now)).filter(
-    (item) => item.key !== contentKey
-  );
-  keys.push({ key: contentKey, resolvedAt: now });
-  await writeResolvedKeys(keys);
-}
+export type ParkingOkShareState = "pending" | "importing" | "error";
 
 export type PendingParkingOkShare = {
+  // Huella del contenido (tamaño + hash), sin nombre.
+  id: string;
   uri: string;
   name: string;
+  state: ParkingOkShareState;
   createdAt: number;
-  // Huella del contenido (nombre + tamaño + hash no criptográfico).
-  // En caliente, el mismo ACTION_SEND puede emitirse 2-3 veces
-  // (OnNewIntent + refresh de AppState de expo-share-intent + reenvío
-  // a la tarea original): sin esto cada emisión encolaba una copia y
-  // el diálogo "CSV recibido" reaparecía duplicado/triplicado tras
-  // importar. Las entradas de versiones anteriores no lo traen.
-  contentKey?: string;
 };
 
+type ShareSlot = {
+  pending: PendingParkingOkShare | null;
+  lastResolvedId: string | null;
+  lastResolvedAt: number;
+};
+
+const EMPTY_SLOT: ShareSlot = {
+  pending: null,
+  lastResolvedId: null,
+  lastResolvedAt: 0,
+};
+
+/** Hash corto para logs: primeros 8 caracteres hex de la huella. */
+export function shareLogId(id: string | null | undefined): string {
+  if (!id) return "-";
+  const hash = id.split("|")[1] ?? id;
+  return hash.slice(0, 8);
+}
+
+// Distingue instancias JS (remount/recreación) en los logs.
+export const shareInstanceTag = Math.random().toString(36).slice(2, 6);
+
+function logShare(
+  decision: string,
+  id: string | null | undefined,
+  src: string
+): void {
+  console.log(
+    `[LPD][SHARE] id=${shareLogId(id)} inst=${shareInstanceTag} src=${src} decision=${decision}`
+  );
+}
+
 /**
- * Huella de contenido para deduplicar emisiones del mismo intent.
+ * Huella del contenido para identificar un CSV compartido.
  * FNV-1a sobre el texto: no es uso criptográfico, solo distinguir
- * "el mismo CSV otra vez" de "otro CSV distinto en cola".
+ * "el mismo CSV otra vez" de "otro CSV distinto". Sin el nombre:
+ * la misma emisión puede llegar con nombre distinto o nulo.
  */
-export function parkingOkShareContentKey(
-  name: string,
-  csvText: string
-): string {
+export function parkingOkShareContentId(csvText: string): string {
   let hash = 0x811c9dc5;
   for (let index = 0; index < csvText.length; index += 1) {
     hash ^= csvText.charCodeAt(index);
     hash = Math.imul(hash, 0x01000193);
   }
-  return `${name}|${csvText.length}|${(hash >>> 0).toString(16)}`;
+  return `${csvText.length}|${(hash >>> 0).toString(16).padStart(8, "0")}`;
 }
 
-async function contentKeyForFile(
-  name: string,
-  uri: string
-): Promise<string | null> {
-  try {
-    const csvText = await readCsvTextWithLimit(uri);
-    return parkingOkShareContentKey(name, csvText);
-  } catch {
-    // Si no se puede leer para la huella, no se deduplica: se
-    // encola como hasta ahora y la importación dará el error real.
-    return null;
+/**
+ * Huella de un fichero ya copiado a local. Si no se puede leer, el
+ * error se propaga (visible para el usuario): encolar a ciegas sin
+ * huella es lo que permitía que cada re-emisión pareciera un CSV
+ * nuevo y se duplicara el diálogo.
+ */
+async function contentIdForFile(uri: string): Promise<string> {
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists) {
+    throw new Error("El CSV compartido ya no está disponible.");
   }
+  const csvText = await readCsvTextWithLimit(uri);
+  return parkingOkShareContentId(csvText);
 }
 
-// Mutaciones de la cola serializadas: encolar un CSV nuevo mientras
-// se importa/descarta el anterior no debe pisar la lista guardada.
-let queueMutex = Promise.resolve();
+// Mutaciones del hueco serializadas: ofrecer un CSV mientras se
+// resuelve el anterior no debe pisar el registro guardado.
+let slotMutex = Promise.resolve();
 const enqueueMutation = <T,>(fn: () => Promise<T>): Promise<T> => {
-  const result = queueMutex.then(fn, fn);
-  queueMutex = result.then(
+  const result = slotMutex.then(fn, fn);
+  slotMutex = result.then(
     () => {},
     () => {}
   );
@@ -128,62 +144,150 @@ function makeTemporaryUri(): string {
   return `${cacheDirectory}parking-ok-shared-${Date.now()}-${suffix}.csv`;
 }
 
-/**
- * Lee la cola guardada. Acepta el formato anterior (un solo objeto)
- * además de la lista actual, para no perder un CSV encolado por una
- * versión previa de la app.
- */
-async function readQueue(): Promise<PendingParkingOkShare[]> {
-  const stored = await AsyncStorage.getItem(PARKING_OK_SHARE_QUEUE_KEY);
-
-  if (!stored) {
-    return [];
-  }
-
-  const parsed: unknown = JSON.parse(stored);
-  const list = Array.isArray(parsed) ? parsed : [parsed];
-
-  return list.filter(
-    (item): item is PendingParkingOkShare =>
-      typeof item === "object" &&
-      item !== null &&
-      typeof (item as PendingParkingOkShare).uri === "string" &&
-      typeof (item as PendingParkingOkShare).name === "string"
+function isPendingShare(value: unknown): value is PendingParkingOkShare {
+  if (typeof value !== "object" || value === null) return false;
+  const item = value as Partial<PendingParkingOkShare>;
+  return (
+    typeof item.id === "string" &&
+    typeof item.uri === "string" &&
+    typeof item.name === "string" &&
+    (item.state === "pending" ||
+      item.state === "importing" ||
+      item.state === "error")
   );
 }
 
-async function writeQueue(queue: PendingParkingOkShare[]): Promise<void> {
-  if (queue.length === 0) {
-    await AsyncStorage.removeItem(PARKING_OK_SHARE_QUEUE_KEY);
-  } else {
-    await AsyncStorage.setItem(
-      PARKING_OK_SHARE_QUEUE_KEY,
-      JSON.stringify(queue)
-    );
-  }
+async function writeSlot(slot: ShareSlot): Promise<void> {
+  await AsyncStorage.setItem(SHARE_SLOT_KEY, JSON.stringify(slot));
 }
 
 /**
- * Copia el contenido recibido por Android a una URI local antes de limpiar
- * el Intent. Así la importación ya no depende de que siga viva la URI
- * content:// ni del estado de navegación de Expo Router.
- *
- * El CSV se AÑADE a la cola: si había otro sin procesar, se conserva
- * y se procesará después (antes se borraba en silencio).
+ * Lee el hueco. En la primera lectura migra el formato antiguo
+ * (lista de cola + tumbas de resueltos): se queda la primera
+ * entrada, se borran los ficheros del resto y se eliminan las
+ * claves viejas. Una entrada antigua sin huella la calcula de su
+ * fichero; si el fichero ya no existe, se descarta en silencio.
  */
-export async function enqueueParkingOkShare(file: {
+async function readSlot(): Promise<ShareSlot> {
+  const stored = await AsyncStorage.getItem(SHARE_SLOT_KEY);
+  if (stored) {
+    try {
+      const parsed: unknown = JSON.parse(stored);
+      if (typeof parsed === "object" && parsed !== null) {
+        const slot = parsed as Partial<ShareSlot>;
+        return {
+          pending: isPendingShare(slot.pending) ? slot.pending : null,
+          lastResolvedId:
+            typeof slot.lastResolvedId === "string"
+              ? slot.lastResolvedId
+              : null,
+          lastResolvedAt:
+            typeof slot.lastResolvedAt === "number"
+              ? slot.lastResolvedAt
+              : 0,
+        };
+      }
+    } catch {
+      // Registro corrupto: se parte de hueco vacío.
+    }
+    return { ...EMPTY_SLOT };
+  }
+
+  const legacyQueue = await AsyncStorage.getItem(LEGACY_QUEUE_KEY);
+  const legacyResolved = await AsyncStorage.getItem(
+    LEGACY_RESOLVED_KEYS_KEY
+  );
+  if (!legacyQueue && !legacyResolved) {
+    return { ...EMPTY_SLOT };
+  }
+
+  const slot: ShareSlot = { ...EMPTY_SLOT };
+  try {
+    const parsed: unknown = legacyQueue ? JSON.parse(legacyQueue) : [];
+    const list = (Array.isArray(parsed) ? parsed : [parsed]).filter(
+      (item): item is { uri: string; name: string; createdAt?: number } =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof (item as { uri?: unknown }).uri === "string" &&
+        typeof (item as { name?: unknown }).name === "string"
+    );
+    const [first, ...rest] = list;
+    // El resto de la cola antigua se descarta con su fichero: con
+    // un solo hueco no hay dónde procesarlos y conservarlos era
+    // justo lo que re-mostraba diálogos duplicados.
+    for (const extra of rest) {
+      await removeTemporaryFile(extra.uri);
+    }
+    if (first) {
+      try {
+        slot.pending = {
+          id: await contentIdForFile(first.uri),
+          uri: first.uri,
+          name: first.name,
+          state: "pending",
+          createdAt:
+            typeof first.createdAt === "number"
+              ? first.createdAt
+              : Date.now(),
+        };
+      } catch {
+        await removeTemporaryFile(first.uri);
+      }
+    }
+  } catch {
+    // Cola antigua ilegible: hueco vacío.
+  }
+
+  await AsyncStorage.removeItem(LEGACY_QUEUE_KEY).catch(() => {});
+  await AsyncStorage.removeItem(LEGACY_RESOLVED_KEYS_KEY).catch(() => {});
+  await writeSlot(slot);
+  return slot;
+}
+
+async function removeTemporaryFile(uri: string): Promise<void> {
+  try {
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+  } catch (error) {
+    console.warn("No se pudo eliminar el CSV temporal compartido:", error);
+  }
+}
+
+export type OfferParkingOkShareResult =
+  | {
+      // CSV nuevo en el hueco: hay que mostrar su diálogo.
+      decision: "offer";
+      pending: PendingParkingOkShare;
+    }
+  | {
+      // El mismo CSV ya está en el hueco: el diálogo ya se muestra
+      // (o se está importando); la copia nueva se ha borrado.
+      decision: "dedup-pending";
+      pending: PendingParkingOkShare;
+    }
+  | {
+      // El mismo CSV ya se importó/descartó hace <5 min: re-emisión
+      // tardía del intent. Sin diálogo.
+      decision: "dedup-resolved";
+      pending: null;
+    }
+  | {
+      // Hay OTRO CSV en el hueco: el nuevo no se encola (un solo
+      // hueco, como la versión base) y su copia se ha borrado.
+      decision: "busy-drop";
+      pending: PendingParkingOkShare;
+    };
+
+/**
+ * Ofrece un CSV compartido por intent al hueco único. Copia el
+ * contenido a local antes de limpiar el Intent (la importación no
+ * depende de que siga viva la URI content://), calcula su huella
+ * y decide: nuevo, duplicado del pendiente, duplicado del último
+ * resuelto, o descartado porque hay otro en curso.
+ */
+export async function offerParkingOkShare(file: {
   uri: string;
   name?: string | null;
-}): Promise<{
-  // null si el CSV ya estaba resuelto (tumba): no hay pendiente que
-  // mostrar.
-  pending: PendingParkingOkShare | null;
-  queueLength: number;
-  deduplicated: boolean;
-  // true si la huella está en las tumbas de resueltos: re-emisión
-  // tardía del intent tras importar/descartar. No mostrar diálogo.
-  alreadyResolved: boolean;
-}> {
+}): Promise<OfferParkingOkShareResult> {
   if (!file.uri) {
     throw new Error("El Intent compartido no contiene una URI válida.");
   }
@@ -191,8 +295,9 @@ export async function enqueueParkingOkShare(file: {
   const localUri = makeTemporaryUri();
 
   try {
-    // copyAsync conserva mejor el acceso concedido por Android al proveedor
-    // de documentos que una lectura posterior de la URI content://.
+    // copyAsync conserva mejor el acceso concedido por Android al
+    // proveedor de documentos que una lectura posterior de la URI
+    // content://.
     await FileSystem.copyAsync({ from: file.uri, to: localUri });
     // Un CSV compartido enorme no se queda ocupando la caché ni
     // llega a la importación: se descarta con mensaje claro.
@@ -201,9 +306,7 @@ export async function enqueueParkingOkShare(file: {
       try {
         assertCsvSizeWithinLimit(info.size);
       } catch (sizeError) {
-        await FileSystem.deleteAsync(localUri, { idempotent: true }).catch(
-          () => {}
-        );
+        await removeTemporaryFile(localUri);
         throw sizeError;
       }
     }
@@ -220,155 +323,183 @@ export async function enqueueParkingOkShare(file: {
   }
 
   const name = file.name?.trim() || "parking-ok-compartido.csv";
-  const contentKey = await contentKeyForFile(name, localUri);
 
-  const pending: PendingParkingOkShare = {
-    uri: localUri,
-    name,
-    createdAt: Date.now(),
-    ...(contentKey ? { contentKey } : {}),
-  };
-
-  const result = await enqueueMutation(async () => {
-    const queue = await readQueue();
-
-    // Mismo CSV ya pendiente (re-emisión del intent en caliente):
-    // no se encola otra copia. Dos CSV distintos seguidos tienen
-    // huella distinta y se encolan ambos, como hasta ahora. Si el
-    // primero ya se importó/descartó, su huella queda en las
-    // tumbas 5 minutos y una re-emisión tardía no se re-encola.
-    if (contentKey) {
-      for (const existing of queue) {
-        const existingKey =
-          existing.contentKey ??
-          (await contentKeyForFile(existing.name, existing.uri));
-        if (existingKey === contentKey) {
-          return {
-            pending: existing,
-            queueLength: queue.length,
-            deduplicated: true,
-            alreadyResolved: false,
-          };
-        }
-      }
-
-      // Re-emisión tardía tras importar/descartar: la cola ya no
-      // tiene el CSV, pero su huella está en las tumbas.
-      const resolvedKeys = await readResolvedKeys(Date.now());
-      if (resolvedKeys.some((item) => item.key === contentKey)) {
-        return {
-          pending: null,
-          queueLength: queue.length,
-          deduplicated: true,
-          alreadyResolved: true,
-        };
-      }
-    }
-
-    queue.push(pending);
-    await writeQueue(queue);
-    return {
-      pending,
-      queueLength: queue.length,
-      deduplicated: false,
-      alreadyResolved: false,
-    };
-  });
-
-  if (result.deduplicated) {
+  let id: string;
+  try {
+    id = await contentIdForFile(localUri);
+  } catch (error) {
+    // Sin huella no se encola a ciegas: error visible y copia fuera.
     await removeTemporaryFile(localUri);
-    console.log(
-      result.alreadyResolved
-        ? "[LPD][CSV-QUEUE] Re-emisión tardía ignorada: el CSV ya estaba importado/descartado"
-        : "[LPD][CSV-QUEUE] Intent duplicado ignorado: el mismo CSV ya estaba en cola"
-    );
+    throw error;
   }
 
+  const result = await enqueueMutation(
+    async (): Promise<OfferParkingOkShareResult> => {
+      const slot = await readSlot();
+
+      if (slot.pending && slot.pending.id === id) {
+        return { decision: "dedup-pending", pending: slot.pending };
+      }
+
+      if (
+        slot.lastResolvedId === id &&
+        Date.now() - slot.lastResolvedAt < RESOLVED_TTL_MS
+      ) {
+        return { decision: "dedup-resolved", pending: null };
+      }
+
+      if (slot.pending) {
+        // Otro CSV mostrándose/importando/en error: un solo hueco.
+        // Si su fichero ya no existe, el hueco está muerto y se
+        // libera en silencio para que entre el nuevo.
+        const info = await FileSystem.getInfoAsync(slot.pending.uri);
+        if (info.exists) {
+          return { decision: "busy-drop", pending: slot.pending };
+        }
+        slot.lastResolvedId = slot.pending.id;
+        slot.lastResolvedAt = Date.now();
+        slot.pending = null;
+      }
+
+      const pending: PendingParkingOkShare = {
+        id,
+        uri: localUri,
+        name,
+        state: "pending",
+        createdAt: Date.now(),
+      };
+      slot.pending = pending;
+      await writeSlot(slot);
+      return { decision: "offer", pending };
+    }
+  );
+
+  if (result.decision !== "offer") {
+    await removeTemporaryFile(localUri);
+  }
+  logShare(result.decision, id, "intent");
   return result;
 }
 
 /**
- * Primer CSV pendiente de la cola, o null si no hay ninguno. Las
- * entradas cuyo fichero temporal ya no existe se retiran de la cola
- * (no hay nada que importar) y se pasa a la siguiente.
+ * Pendiente actual del hueco, o null. Si su fichero ya no existe,
+ * el hueco se cierra en silencio (queda como resuelto) y devuelve
+ * null: nada de diálogo de reintento por un fichero borrado.
+ * Con recoverImporting (solo recuperación al montar), un pendiente
+ * que quedó en "importing" por un cierre a mitad vuelve a
+ * "pending" para poder decidir de nuevo. Sin esa opción no se
+ * toca: una importación en curso de verdad sigue en "importing".
  */
-export async function loadPendingParkingOkShare(): Promise<PendingParkingOkShare | null> {
+export async function loadPendingParkingOkShare(options?: {
+  recoverImporting?: boolean;
+}): Promise<PendingParkingOkShare | null> {
   return enqueueMutation(async () => {
-    let queue: PendingParkingOkShare[];
-
+    let slot: ShareSlot;
     try {
-      queue = await readQueue();
+      slot = await readSlot();
     } catch (error) {
-      console.error("Error leyendo la cola temporal de Parking OK:", error);
+      console.error("Error leyendo el CSV compartido de Parking OK:", error);
       return null;
     }
 
-    let pruned = false;
+    if (!slot.pending) return null;
 
-    while (queue.length > 0) {
-      const fileInfo = await FileSystem.getInfoAsync(queue[0].uri);
-
-      if (fileInfo.exists) {
-        break;
-      }
-
-      queue = queue.slice(1);
-      pruned = true;
+    const info = await FileSystem.getInfoAsync(slot.pending.uri);
+    if (!info.exists) {
+      logShare("import-missing", slot.pending.id, "load");
+      slot.lastResolvedId = slot.pending.id;
+      slot.lastResolvedAt = Date.now();
+      slot.pending = null;
+      await writeSlot(slot);
+      return null;
     }
 
-    if (pruned) {
-      await writeQueue(queue);
+    if (options?.recoverImporting && slot.pending.state === "importing") {
+      slot.pending = { ...slot.pending, state: "pending" };
+      await writeSlot(slot);
     }
-
-    return queue[0] ?? null;
+    return slot.pending;
   });
 }
 
 /**
- * Retira de la cola el CSV indicado (o el primero si no se indica) y
- * borra su fichero temporal. Solo debe llamarse tras importarlo con
- * éxito o cuando el usuario elige descartarlo: si la importación
- * falla, el CSV se conserva para reintentar.
+ * Reclama el hueco para importar: pasa a "importing" solo si el id
+ * sigue siendo el pendiente y no estaba ya importándose. Devuelve
+ * el pendiente a importar o null si ya estaba resuelto, ya se está
+ * importando o el fichero ya no existe (cierre en silencio, sin
+ * reintento). Idempotente: reclamar dos veces importa una.
  */
-export async function clearPendingParkingOkShare(
-  uri?: string
-): Promise<void> {
-  const removed = await enqueueMutation(async () => {
-    const queue = await readQueue();
-    const index = uri
-      ? queue.findIndex((item) => item.uri === uri)
-      : queue.length > 0
-        ? 0
-        : -1;
-
-    if (index < 0) {
+export async function claimParkingOkShareImport(
+  id: string
+): Promise<PendingParkingOkShare | null> {
+  const claimed = await enqueueMutation(async () => {
+    const slot = await readSlot();
+    if (!slot.pending || slot.pending.id !== id) {
       return null;
     }
-
-    const [item] = queue.splice(index, 1);
-    // Tumba dentro de la misma mutación serializada que retira de
-    // la cola: si se registrara después, una re-emisión encolada
-    // entre ambas operaciones no vería ni pendiente ni tumba y se
-    // colaría como CSV nuevo. La huella se calcula antes de
-    // borrar el fichero temporal.
-    const contentKey =
-      item.contentKey ?? (await contentKeyForFile(item.name, item.uri));
-    await writeQueue(queue);
-    if (contentKey) {
-      await registerResolvedKey(contentKey);
+    if (slot.pending.state === "importing") {
+      return null;
     }
-    return item;
+    const info = await FileSystem.getInfoAsync(slot.pending.uri);
+    if (!info.exists) {
+      slot.lastResolvedId = slot.pending.id;
+      slot.lastResolvedAt = Date.now();
+      slot.pending = null;
+      await writeSlot(slot);
+      return "missing" as const;
+    }
+    slot.pending = { ...slot.pending, state: "importing" };
+    await writeSlot(slot);
+    return slot.pending;
+  });
+
+  if (claimed === "missing") {
+    logShare("import-missing", id, "claim");
+    return null;
+  }
+  logShare(claimed ? "claim" : "import-busy", id, "claim");
+  return claimed;
+}
+
+/** Cambia el estado del pendiente: "error" tras una importación
+ * fallida con el fichero presente (el diálogo pasa a
+ * Reintentar/Descartar en el mismo sitio) o de vuelta a "pending"
+ * si la importación estaba ocupada (busy: sin diálogo de
+ * reintento, se decide de nuevo). Si el id ya no es el pendiente,
+ * no hace nada. */
+export async function setParkingOkShareState(
+  id: string,
+  state: "pending" | "error"
+): Promise<PendingParkingOkShare | null> {
+  return enqueueMutation(async () => {
+    const slot = await readSlot();
+    if (!slot.pending || slot.pending.id !== id) return null;
+    slot.pending = { ...slot.pending, state };
+    await writeSlot(slot);
+    return slot.pending;
+  });
+}
+
+/**
+ * Resuelve el hueco (importado o descartado): lo vacía, recuerda
+ * el id como último resuelto (TTL 5 min contra re-emisiones) y
+ * borra el fichero temporal. Idempotente: resolver un id que ya
+ * no es el pendiente no hace nada.
+ */
+export async function resolveParkingOkShare(id: string): Promise<void> {
+  const removed = await enqueueMutation(async () => {
+    const slot = await readSlot();
+    if (!slot.pending || slot.pending.id !== id) return null;
+    const pending = slot.pending;
+    slot.pending = null;
+    slot.lastResolvedId = id;
+    slot.lastResolvedAt = Date.now();
+    await writeSlot(slot);
+    return pending;
   });
 
   if (removed) {
+    logShare("resolve", id, "resolve");
     await removeTemporaryFile(removed.uri);
-  }
-}
-
-async function removeTemporaryFile(uri: string): Promise<void> {
-  try {
-    await FileSystem.deleteAsync(uri, { idempotent: true });
-  } catch (error) {
-    console.warn("No se pudo eliminar el CSV temporal compartido:", error);
   }
 }

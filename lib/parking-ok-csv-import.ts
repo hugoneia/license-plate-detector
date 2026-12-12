@@ -16,11 +16,27 @@ import {
 let parkingOkImportInProgress = false;
 
 /**
- * Importa un CSV de Parking OK. Devuelve true solo si el archivo se
- * procesó (aunque todo fueran duplicados); false si se canceló el
- * selector, ya había una importación en curso o la importación
- * falló. La cola de CSV compartidos usa ese resultado para conservar
- * el archivo y ofrecer reintentar en vez de perderlo.
+ * Resultado tipado de importar un CSV de Parking OK:
+ * - "success": procesado (aunque todo fueran duplicados).
+ * - "busy": ya había una importación en curso; no se ha hecho nada
+ *   y NO debe salir diálogo de reintento (antes el boolean false
+ *   de "ocupado" se confundía con un fallo y aparecía el diálogo
+ *   "No se pudo importar el CSV" tras importar la copia buena).
+ * - "invalid": el archivo no es un CSV válido (extensión o
+ *   validación); reintentar solo tiene sentido si el fichero sigue
+ *   existiendo, para poder descartarlo.
+ * - "io-error": fallo de lectura/escritura; igual que invalid.
+ * - "cancelled": selector de documentos cancelado (sin archivo).
+ */
+export type ParkingOkCsvImportResult =
+  | "success"
+  | "busy"
+  | "invalid"
+  | "io-error"
+  | "cancelled";
+
+/**
+ * Importa un CSV de Parking OK.
  *
  * Validación: validador CSV único (lib/csv-import-validator.ts),
  * mismos mensajes que antes. Escritura: registros y domicilios en
@@ -32,9 +48,9 @@ export async function importParkingOkCSV(
   addAlert: (message: string, type: "error" | "warning" | "success") => void,
   isImporting: () => boolean,
   onImportingChange: (value: boolean) => void,
-): Promise<boolean> {
+): Promise<ParkingOkCsvImportResult> {
     if (parkingOkImportInProgress || isImporting()) {
-      return false;
+      return "busy";
     }
 
     parkingOkImportInProgress = true;
@@ -58,7 +74,7 @@ export async function importParkingOkCSV(
           !result.assets ||
           result.assets.length === 0
         ) {
-          return false;
+          return "cancelled";
         }
 
         const file = result.assets[0];
@@ -72,7 +88,7 @@ export async function importParkingOkCSV(
           `El archivo debe tener extensión .csv. Archivo seleccionado: ${fileName}`,
           "error"
         );
-        return false;
+        return "invalid";
       }
 
       const csvText = await readCsvTextWithLimit(fileUri, fileSize);
@@ -80,7 +96,7 @@ export async function importParkingOkCSV(
       const validation = validateParkingOkCsv(csvText);
       if (!validation.ok) {
         addAlert(validation.message, "error");
-        return false;
+        return "invalid";
       }
       const candidates = validation.value;
 
@@ -127,7 +143,7 @@ export async function importParkingOkCSV(
         `Parking OK: ${added} añadidos, ${homesCreated} domicilios, ${plan.duplicateCount} duplicados y ${skippedHomeCount} domicilios omitidos.`,
         importAlertType
       );
-      return true;
+      return "success";
     } catch (error) {
       console.error("Error al importar Parking OK:", error);
       addAlert(
@@ -136,7 +152,7 @@ export async function importParkingOkCSV(
           : "Error al importar Parking OK",
         "error"
       );
-      return false;
+      return "io-error";
     } finally {
       parkingOkImportInProgress = false;
       onImportingChange(false);

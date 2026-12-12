@@ -20,14 +20,21 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
 vi.mock("expo-file-system/legacy", () => ({
   cacheDirectory: "file:///cache/",
   copyAsync: vi.fn(async ({ from, to }: { from: string; to: string }) => {
-    mocks.files.set(to, mocks.files.get(from) ?? "csv");
+    const content = mocks.files.get(from);
+    if (content === undefined) throw new Error("origen no existe");
+    mocks.files.set(to, content);
   }),
-  readAsStringAsync: vi.fn(async (uri: string) => mocks.files.get(uri) ?? ""),
+  readAsStringAsync: vi.fn(async (uri: string) => {
+    const content = mocks.files.get(uri);
+    if (content === undefined) throw new Error("fichero no existe");
+    return content;
+  }),
   writeAsStringAsync: vi.fn(async (uri: string, content: string) => {
     mocks.files.set(uri, content);
   }),
   getInfoAsync: vi.fn(async (uri: string) => ({
     exists: mocks.files.has(uri),
+    size: mocks.files.get(uri)?.length,
   })),
   deleteAsync: vi.fn(async (uri: string) => {
     mocks.files.delete(uri);
@@ -35,136 +42,280 @@ vi.mock("expo-file-system/legacy", () => ({
 }));
 
 import {
-  clearPendingParkingOkShare,
-  enqueueParkingOkShare,
+  claimParkingOkShareImport,
   loadPendingParkingOkShare,
+  offerParkingOkShare,
+  parkingOkShareContentId,
+  resolveParkingOkShare,
+  setParkingOkShareState,
 } from "./parking-ok-share-queue";
 
-describe("parking-ok-share-queue", () => {
+const CSV = "1234BCD,1,2";
+
+describe("parking-ok-share-queue (un solo hueco)", () => {
   beforeEach(() => {
     mocks.storage.clear();
     mocks.files.clear();
   });
 
-  it("encolar un segundo CSV no borra el primero sin procesar", async () => {
-    mocks.files.set("content://a.csv", "a");
-    mocks.files.set("content://b.csv", "b");
+  it("la huella es solo contenido: sin nombre", () => {
+    expect(parkingOkShareContentId(CSV)).toBe(
+      parkingOkShareContentId(CSV)
+    );
+    expect(parkingOkShareContentId(CSV)).not.toBe(
+      parkingOkShareContentId("9999ZZZ,1,2")
+    );
+  });
 
-    const first = await enqueueParkingOkShare({
+  it("misma emisión con nombre distinto o nulo y otra URI: un solo pendiente", async () => {
+    mocks.files.set("content://a.csv", CSV);
+    mocks.files.set("content://otra-uri.csv", CSV);
+
+    const first = await offerParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok-20261212-183800.csv",
+    });
+    // Re-emisiones del mismo intent en caliente: nombre distinto,
+    // nombre nulo y URI distinta. Antes el nombre iba en la huella
+    // y cada variante se colaba como CSV nuevo (diálogo duplicado).
+    const second = await offerParkingOkShare({
+      uri: "content://otra-uri.csv",
+      name: "otro-nombre.csv",
+    });
+    const third = await offerParkingOkShare({
+      uri: "content://a.csv",
+      name: null,
+    });
+
+    expect(first.decision).toBe("offer");
+    expect(second.decision).toBe("dedup-pending");
+    expect(third.decision).toBe("dedup-pending");
+    expect(second.pending!.id).toBe(first.pending!.id);
+    expect(third.pending!.uri).toBe(first.pending!.uri);
+
+    // Las copias de las re-emisiones se borran: solo queda la del
+    // hueco (más los dos orígenes de prueba).
+    const cacheFiles = [...mocks.files.keys()].filter((uri) =>
+      uri.startsWith("file:///cache/")
+    );
+    expect(cacheFiles).toEqual([first.pending!.uri]);
+
+    const pending = await loadPendingParkingOkShare();
+    expect(pending?.id).toBe(first.pending!.id);
+  });
+
+  it("tras resolver, la re-emisión tardía no reabre diálogo (TTL 5 min)", async () => {
+    mocks.files.set("content://a.csv", CSV);
+
+    const first = await offerParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok.csv",
+    });
+    await resolveParkingOkShare(first.pending!.id);
+    expect(await loadPendingParkingOkShare()).toBeNull();
+    expect(mocks.files.has(first.pending!.uri)).toBe(false);
+
+    // Mismo contenido, nombre nuevo con timestamp: sigue siendo el
+    // mismo CSV (la huella no lleva nombre) y dentro del TTL se
+    // trata como re-emisión, no como exportación nueva.
+    const again = await offerParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok-20261212-184500.csv",
+    });
+    expect(again.decision).toBe("dedup-resolved");
+    expect(again.pending).toBeNull();
+    expect(await loadPendingParkingOkShare()).toBeNull();
+
+    // Pasado el TTL, compartirlo de nuevo sí entra.
+    const slot = JSON.parse(
+      mocks.storage.get("parking_ok_shared_csv_slot")!
+    ) as { lastResolvedAt: number };
+    slot.lastResolvedAt = Date.now() - 6 * 60_000;
+    mocks.storage.set("parking_ok_shared_csv_slot", JSON.stringify(slot));
+
+    const fresh = await offerParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok.csv",
+    });
+    expect(fresh.decision).toBe("offer");
+  });
+
+  it("otro CSV con el hueco ocupado: busy-drop, no se encola segundo", async () => {
+    mocks.files.set("content://a.csv", CSV);
+    mocks.files.set("content://b.csv", "9999ZZZ,3,4");
+
+    const first = await offerParkingOkShare({
       uri: "content://a.csv",
       name: "a.csv",
     });
-    const second = await enqueueParkingOkShare({
+    const second = await offerParkingOkShare({
       uri: "content://b.csv",
       name: "b.csv",
     });
 
-    expect(first.queueLength).toBe(1);
-    expect(second.queueLength).toBe(2);
+    expect(second.decision).toBe("busy-drop");
+    expect(second.pending!.id).toBe(first.pending!.id);
 
-    // El primero sigue siendo el pendiente y su fichero existe.
+    // El pendiente sigue siendo el primero y la copia del segundo
+    // se ha borrado.
     const pending = await loadPendingParkingOkShare();
-    expect(pending?.uri).toBe(first.pending!.uri);
-    expect(mocks.files.has(first.pending!.uri)).toBe(true);
+    expect(pending?.id).toBe(first.pending!.id);
+    const cacheFiles = [...mocks.files.keys()].filter((uri) =>
+      uri.startsWith("file:///cache/")
+    );
+    expect(cacheFiles).toEqual([first.pending!.uri]);
 
-    // Al retirar el primero (importado/descartado) aparece el segundo.
-    await clearPendingParkingOkShare(first.pending!.uri);
-    const next = await loadPendingParkingOkShare();
-    expect(next?.uri).toBe(second.pending!.uri);
-    expect(mocks.files.has(first.pending!.uri)).toBe(false);
-    expect(mocks.files.has(second.pending!.uri)).toBe(true);
+    // Al resolver el primero, el segundo ya no está: hay que
+    // compartirlo de nuevo (un solo hueco, como la versión base).
+    await resolveParkingOkShare(first.pending!.id);
+    expect(await loadPendingParkingOkShare()).toBeNull();
+    const reshared = await offerParkingOkShare({
+      uri: "content://b.csv",
+      name: "b.csv",
+    });
+    expect(reshared.decision).toBe("offer");
   });
 
-  it("el mismo CSV emitido otra vez en caliente no se encola duplicado", async () => {
-    mocks.files.set("content://a.csv", "1234BCD,1,2");
-    mocks.files.set("content://a-otra-vez.csv", "1234BCD,1,2");
-
-    const first = await enqueueParkingOkShare({
+  it("claim y resolve son idempotentes: importar una sola vez", async () => {
+    mocks.files.set("content://a.csv", CSV);
+    const first = await offerParkingOkShare({
       uri: "content://a.csv",
-      name: "parking-ok.csv",
-    });
-    // Segunda y tercera emisión del mismo intent (OnNewIntent +
-    // refresh AppState): mismo contenido, otra URI de origen.
-    const second = await enqueueParkingOkShare({
-      uri: "content://a-otra-vez.csv",
-      name: "parking-ok.csv",
-    });
-    const third = await enqueueParkingOkShare({
-      uri: "content://a.csv",
-      name: "parking-ok.csv",
+      name: "a.csv",
     });
 
-    expect(first.deduplicated).toBe(false);
-    expect(second.deduplicated).toBe(true);
-    expect(third.deduplicated).toBe(true);
-    expect(second.queueLength).toBe(1);
-    expect(second.pending!.uri).toBe(first.pending!.uri);
+    const claimed = await claimParkingOkShareImport(first.pending!.id);
+    expect(claimed?.state).toBe("importing");
+    // Segundo claim (doble toque / diálogo duplicado): null, sin
+    // segunda importación y sin diálogo de reintento.
+    expect(await claimParkingOkShareImport(first.pending!.id)).toBeNull();
 
-    // Tras importar/descartar, una re-emisión tardía del mismo
-    // intent (recreación + refresh AppState) NO se re-encola: la
-    // huella queda en las tumbas de resueltos 5 minutos. Antes se
-    // encolaba otra copia y aparecía el diálogo duplicado.
-    await clearPendingParkingOkShare(first.pending!.uri);
-    const again = await enqueueParkingOkShare({
-      uri: "content://a.csv",
-      name: "parking-ok.csv",
-    });
-    expect(again.alreadyResolved).toBe(true);
-    expect(again.deduplicated).toBe(true);
-    expect(again.pending).toBeNull();
-    expect(again.queueLength).toBe(0);
+    await resolveParkingOkShare(first.pending!.id);
+    // Resolver otra vez y reclamar lo ya resuelto: silencio.
+    await resolveParkingOkShare(first.pending!.id);
+    expect(await claimParkingOkShareImport(first.pending!.id)).toBeNull();
     expect(await loadPendingParkingOkShare()).toBeNull();
   });
 
-  it("una exportación nueva con otro nombre no queda bloqueada por la tumba", async () => {
-    mocks.files.set("content://a.csv", "1234BCD,1,2");
-
-    const first = await enqueueParkingOkShare({
+  it("fichero borrado: cierre en silencio, sin reintento", async () => {
+    mocks.files.set("content://a.csv", CSV);
+    const first = await offerParkingOkShare({
       uri: "content://a.csv",
-      name: "parking-ok-20261212-160000.csv",
+      name: "a.csv",
     });
-    await clearPendingParkingOkShare(first.pending!.uri);
 
-    // Mismo contenido, nombre nuevo con timestamp: es una
-    // exportación nueva, no una re-emisión.
-    const fresh = await enqueueParkingOkShare({
+    // La copia temporal desaparece (limpieza de caché, etc.).
+    mocks.files.delete(first.pending!.uri);
+
+    expect(await claimParkingOkShareImport(first.pending!.id)).toBeNull();
+    expect(await loadPendingParkingOkShare()).toBeNull();
+
+    // Y una re-emisión inmediata tampoco reabre: quedó resuelto.
+    const again = await offerParkingOkShare({
       uri: "content://a.csv",
-      name: "parking-ok-20261212-160500.csv",
+      name: "a.csv",
     });
-    expect(fresh.alreadyResolved).toBe(false);
-    expect(fresh.deduplicated).toBe(false);
-    expect(fresh.queueLength).toBe(1);
+    expect(again.decision).toBe("dedup-resolved");
   });
 
-  it("pasado el TTL de la tumba, el mismo archivo se encola de nuevo", async () => {
-    mocks.files.set("content://a.csv", "1234BCD,1,2");
-
-    const first = await enqueueParkingOkShare({
+  it("recuperación al montar: el pendiente vuelve una sola vez", async () => {
+    mocks.files.set("content://a.csv", CSV);
+    const first = await offerParkingOkShare({
       uri: "content://a.csv",
-      name: "parking-ok.csv",
+      name: "a.csv",
     });
-    await clearPendingParkingOkShare(first.pending!.uri);
 
-    // Envejecer la tumba más allá de los 5 minutos.
-    const raw = mocks.storage.get("parking_ok_shared_csv_resolved_keys");
-    expect(raw).toBeTruthy();
-    const keys = JSON.parse(raw!) as { key: string; resolvedAt: number }[];
-    keys[0].resolvedAt = Date.now() - 6 * 60_000;
+    // Montaje y remount con el diálogo visible: el mismo pendiente,
+    // un solo diálogo y cero reintentos espurios.
+    const mount1 = await loadPendingParkingOkShare({
+      recoverImporting: true,
+    });
+    const mount2 = await loadPendingParkingOkShare({
+      recoverImporting: true,
+    });
+    expect(mount1?.id).toBe(first.pending!.id);
+    expect(mount2?.id).toBe(first.pending!.id);
+    expect(mount2?.state).toBe("pending");
+  });
+
+  it("cierre a mitad de importación: al montar vuelve a pending", async () => {
+    mocks.files.set("content://a.csv", CSV);
+    const first = await offerParkingOkShare({
+      uri: "content://a.csv",
+      name: "a.csv",
+    });
+    await claimParkingOkShareImport(first.pending!.id);
+
+    // Sin recuperación (importación en curso de verdad) sigue
+    // en importing; con recuperación al montar, vuelve a pending.
+    expect((await loadPendingParkingOkShare())?.state).toBe("importing");
+    expect(
+      (await loadPendingParkingOkShare({ recoverImporting: true }))?.state
+    ).toBe("pending");
+  });
+
+  it("estado error y vuelta a pending (busy sin diálogo de reintento)", async () => {
+    mocks.files.set("content://a.csv", CSV);
+    const first = await offerParkingOkShare({
+      uri: "content://a.csv",
+      name: "a.csv",
+    });
+    await claimParkingOkShareImport(first.pending!.id);
+
+    const errored = await setParkingOkShareState(first.pending!.id, "error");
+    expect(errored?.state).toBe("error");
+    // Desde error se puede reclamar para reintentar.
+    expect(
+      (await claimParkingOkShareImport(first.pending!.id))?.state
+    ).toBe("importing");
+
+    const back = await setParkingOkShareState(first.pending!.id, "pending");
+    expect(back?.state).toBe("pending");
+
+    // Un id que no es el pendiente no toca el hueco.
+    expect(await setParkingOkShareState("otro-id", "error")).toBeNull();
+    expect((await loadPendingParkingOkShare())?.state).toBe("pending");
+  });
+
+  it("si la huella no se puede leer, error visible y no se encola a ciegas", async () => {
+    // El origen no existe: ni copia ni lectura funcionan.
+    await expect(
+      offerParkingOkShare({ uri: "content://perdido.csv", name: "x.csv" })
+    ).rejects.toThrow();
+    expect(await loadPendingParkingOkShare()).toBeNull();
+    expect(mocks.storage.has("parking_ok_shared_csv_slot")).toBe(false);
+  });
+
+  it("migra la cola antigua: se queda la primera y borra el resto", async () => {
+    mocks.files.set("file:///cache/viejo-1.csv", CSV);
+    mocks.files.set("file:///cache/viejo-2.csv", "9999ZZZ,3,4");
+    mocks.storage.set(
+      "parking_ok_shared_csv_queue",
+      JSON.stringify([
+        { uri: "file:///cache/viejo-1.csv", name: "viejo-1.csv", createdAt: 1 },
+        { uri: "file:///cache/viejo-2.csv", name: "viejo-2.csv", createdAt: 2 },
+      ])
+    );
     mocks.storage.set(
       "parking_ok_shared_csv_resolved_keys",
-      JSON.stringify(keys)
+      JSON.stringify([{ key: "x|1|abc", resolvedAt: Date.now() }])
     );
 
-    const again = await enqueueParkingOkShare({
-      uri: "content://a.csv",
-      name: "parking-ok.csv",
-    });
-    expect(again.alreadyResolved).toBe(false);
-    expect(again.queueLength).toBe(1);
+    const pending = await loadPendingParkingOkShare();
+    expect(pending?.uri).toBe("file:///cache/viejo-1.csv");
+    expect(pending?.id).toBe(parkingOkShareContentId(CSV));
+    expect(pending?.state).toBe("pending");
+
+    // El resto y las claves viejas desaparecen.
+    expect(mocks.files.has("file:///cache/viejo-2.csv")).toBe(false);
+    expect(mocks.storage.has("parking_ok_shared_csv_queue")).toBe(false);
+    expect(
+      mocks.storage.has("parking_ok_shared_csv_resolved_keys")
+    ).toBe(false);
+    expect(mocks.storage.has("parking_ok_shared_csv_slot")).toBe(true);
   });
 
-  it("lee el formato anterior de un solo objeto", async () => {
-    mocks.files.set("file:///cache/viejo.csv", "csv");
+  it("migra el formato antiguo de un solo objeto", async () => {
+    mocks.files.set("file:///cache/viejo.csv", CSV);
     mocks.storage.set(
       "parking_ok_shared_csv_queue",
       JSON.stringify({
@@ -176,23 +327,6 @@ describe("parking-ok-share-queue", () => {
 
     const pending = await loadPendingParkingOkShare();
     expect(pending?.name).toBe("viejo.csv");
-  });
-
-  it("retira entradas cuyo fichero ya no existe y pasa a la siguiente", async () => {
-    mocks.files.set("content://b.csv", "b");
-    mocks.storage.set(
-      "parking_ok_shared_csv_queue",
-      JSON.stringify([
-        { uri: "file:///cache/perdido.csv", name: "perdido.csv", createdAt: 1 },
-      ])
-    );
-
-    const second = await enqueueParkingOkShare({
-      uri: "content://b.csv",
-      name: "b.csv",
-    });
-
-    const pending = await loadPendingParkingOkShare();
-    expect(pending?.uri).toBe(second.pending!.uri);
+    expect(pending?.id).toBe(parkingOkShareContentId(CSV));
   });
 });

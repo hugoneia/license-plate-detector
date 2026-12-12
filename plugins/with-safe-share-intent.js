@@ -314,7 +314,8 @@ function validateForensicPatch(result) {
     "handleShareIntent(intent: Intent, fromNewIntent: Boolean = false)",
     "handleShareIntent(it, fromNewIntent = true)",
     "handleShareIntent(ExpoShareIntentSingleton.intent!!);",
-    "handleShareIntent origen=",
+    // Log de origen, con o sin contador de emisiones delante:
+    "origen=\" + (if (fromNewIntent) \"OnNewIntent\" else \"getShareIntent\")",
     'consumeShareIntent(activity, if (fromNewIntent) "OnNewIntent" else "getShareIntent")',
     'Function("moveTaskToBack")',
     "activity.moveTaskToBack(true)",
@@ -586,6 +587,46 @@ function applyForensicPatch(source) {
   return result;
 }
 
+// Contador de emisiones nativo: cada handleShareIntent numera su
+// emisión en el log (emision=N). Si un mismo share aparece con
+// emision=1,2,3 en logcat, la re-emisión es nativa; si solo hay
+// una emisión y aun así salieran dos diálogos, el duplicado sería
+// JS. Solo log: no cambia ningún flujo.
+function applyEmissionCounterPatch(source) {
+  const marker = "LPD_EMISSION_COUNTER";
+  if (source.includes(marker)) {
+    if (
+      !source.includes("private var emissionCounter = 0") ||
+      !source.includes("emissionCounter += 1") ||
+      !source.includes('"handleShareIntent emision=" + emissionCounter')
+    ) {
+      throw new Error("El parche del contador de emisiones está incompleto.");
+    }
+    return source;
+  }
+
+  let result = replaceOnce(
+    source,
+    "        private var instance: ExpoShareIntentModule? = null\n",
+    "        private var instance: ExpoShareIntentModule? = null\n" +
+      "        // LPD_EMISSION_COUNTER: numera cada emisión del intent en el log.\n" +
+      "        private var emissionCounter = 0\n",
+    "campo contador de emisiones"
+  );
+
+  const originLog =
+    '            Log.i("LPDShareIntent", "handleShareIntent origen=" + (if (fromNewIntent) "OnNewIntent" else "getShareIntent")';
+  result = replaceOnce(
+    result,
+    originLog,
+    "            emissionCounter += 1\n" +
+      '            Log.i("LPDShareIntent", "handleShareIntent emision=" + emissionCounter + " origen=" + (if (fromNewIntent) "OnNewIntent" else "getShareIntent")',
+    "log con contador de emisiones"
+  );
+
+  return result;
+}
+
 function applyPatch(source) {
   let result = source;
   result = applyNullableTargetFilePatch(result);
@@ -622,6 +663,7 @@ function applyPatch(source) {
   }
 
   result = applyForensicPatch(result);
+  result = applyEmissionCounterPatch(result);
   return result;
 }
 

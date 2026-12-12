@@ -44,9 +44,13 @@ import { AppDialogProvider, useAppDialog } from "@/hooks/use-app-dialog";
 import { AlertsOverlay, AlertsModalLayer } from "@/components/alerts-overlay";
 import { AppDialogOverlay } from "@/components/app-dialog-overlay";
 import {
-  clearPendingParkingOkShare,
-  enqueueParkingOkShare,
+  claimParkingOkShareImport,
   loadPendingParkingOkShare,
+  offerParkingOkShare,
+  resolveParkingOkShare,
+  setParkingOkShareState,
+  shareInstanceTag,
+  shareLogId,
   type PendingParkingOkShare,
 } from "@/lib/parking-ok-share-queue";
 import {
@@ -205,39 +209,26 @@ function RootNavigatorContent({
       });
     }
   }, [startupWarnings, showDialog]);
-  // Claves de intents ya encolados, con caducidad: en caliente el
-  // mismo ACTION_SEND puede emitirse varias veces (OnNewIntent +
-  // refresh al pasar a active + reenvío a la tarea original) y cada
-  // emisión re-ejecuta el efecto de abajo. Una sola clave guardada
-  // para siempre además bloqueaba compartir legítimamente el mismo
-  // archivo otra vez en la misma sesión. La deduplicación de fondo
-  // es por contenido en la cola (parking-ok-share-queue); esto solo
-  // evita trabajo repetido en la ventana de re-emisión.
-  const queuedShareKeysRef = useRef<Map<string, number>>(new Map());
-  const shownShareRef = useRef<string | null>(null);
-  // URIs de CSV ya resueltos en esta sesión (importados o
-  // descartados): anti-resurrección. La recuperación al volver a
-  // primer plano o una re-emisión tardía podían volver a poner como
-  // pendiente un CSV ya resuelto (carrera con el avance de cola) y
-  // reaparecía su diálogo. La tumba persistente por contenido está
-  // en parking-ok-share-queue; esto cubre la carrera en memoria.
-  const resolvedShareUrisRef = useRef<Set<string>>(new Set());
-  const setPendingIfNotResolved = (
+  // CSV compartido: un solo hueco persistido
+  // (lib/parking-ok-share-queue). El diálogo se renderiza desde
+  // pendingParkingShare, no con showDialog imperativo: no hay
+  // claves de emisiones, ni "ya mostrado", ni anti-resurrección en
+  // memoria, ni avance de cola. Esas capas preservaban cada
+  // duplicado que el intent re-emitía en caliente (diálogo dos
+  // veces + tercer diálogo de reintento al importar la copia).
+  // shareStateVersionRef solo evita que la recuperación al montar
+  // aplique un resultado viejo si el intent ya movió el estado.
+  const shareStateVersionRef = useRef(0);
+  const applyPendingShare = (
     pending: PendingParkingOkShare | null
   ) => {
-    if (pending && resolvedShareUrisRef.current.has(pending.uri)) {
-      console.log(
-        "[LPD][CSV-QUEUE] Pendiente ya resuelto ignorado (anti-resurrección):",
-        pending.uri
-      );
-      return;
-    }
-    setPendingParkingShare((current) => current ?? pending);
+    shareStateVersionRef.current += 1;
+    setPendingParkingShare(pending);
   };
   // Retorno en un atras tras importar por share: con singleTask,
   // LPD vive en su propia tarea y atras recorria la pila JS
   // interna (detalle, pestanas, mapa) sin llegar a OCR. Al
-  // resolverse el ultimo CSV de la cola se arma el retorno: el
+  // resolverse el CSV del hueco se arma el retorno: el
   // primer atras en la misma ruta mueve la tarea al fondo y
   // revela la app anterior, conservando el estado de LPD. Si el
   // usuario navega a otra ruta o pasan 2 minutos, se desarma y
@@ -300,8 +291,11 @@ function RootNavigatorContent({
     return () => subscription.remove();
   }, []);
 
-  // El Intent se materializa en almacenamiento temporal inmediatamente. Este
-  // efecto no espera a navegación, desbloqueo ni carga de matrículas.
+  // El Intent se materializa en el hueco único inmediatamente.
+  // Este efecto no espera a navegación, desbloqueo ni carga de
+  // matrículas, y no deduplica nada en memoria: offer() decide por
+  // huella de contenido (mismo CSV = mismo id, con el nombre que
+  // sea o sin nombre, venga de la URI que venga).
   useEffect(() => {
     if (!isReady || !hasShareIntent) return;
 
@@ -312,55 +306,37 @@ function RootNavigatorContent({
     ) ?? (candidateFiles.length === 1 ? candidateFiles[0] : undefined);
 
     if (!sharedFile?.path) {
-      console.error("[LPD][CSV-QUEUE] Intent sin archivo utilizable");
+      console.error("[LPD][SHARE] Intent sin archivo utilizable");
       resetShareIntent();
       return;
     }
 
-    const key = `${sharedFile.path}:${sharedFile.fileName ?? ""}`;
-    const now = Date.now();
-    for (const [seenKey, seenAt] of queuedShareKeysRef.current) {
-      if (now - seenAt > 30_000) queuedShareKeysRef.current.delete(seenKey);
-    }
-    // Limpiar el intent de la librería YA, antes de cualquier await:
-    // antes se hacía tras encolar y en esa ventana un refresh de
-    // AppState podía re-emitir el mismo CSV y encolarlo duplicado.
+    // Limpiar el intent de la librería YA, antes de cualquier
+    // await: en esa ventana un refresh de AppState podía re-emitir
+    // el mismo CSV. Aunque re-emita, offer() lo colapsa por id.
     resetShareIntent();
-    if (queuedShareKeysRef.current.has(key)) {
-      console.log("[LPD][CSV-QUEUE] Emisión repetida del intent ignorada");
-      return;
-    }
-    queuedShareKeysRef.current.set(key, now);
-    console.log("[LPD][CSV-QUEUE] Intent recibido, encolando CSV");
 
     void (async () => {
       try {
-        const { pending, queueLength, deduplicated, alreadyResolved } =
-          await enqueueParkingOkShare({
-            uri: sharedFile.path,
-            name: sharedFile.fileName,
-          });
-        if (alreadyResolved || !pending) {
-          // Re-emisión tardía de un CSV ya importado/descartado:
-          // ni diálogo ni pendiente.
-          console.log(
-            "[LPD][CSV-QUEUE] CSV ya resuelto; no se muestra diálogo"
-          );
+        const result = await offerParkingOkShare({
+          uri: sharedFile.path,
+          name: sharedFile.fileName,
+        });
+        if (result.decision === "dedup-resolved") {
+          // Re-emisión tardía de un CSV ya importado/descartado.
           return;
         }
-        // Si ya había un CSV en curso, el nuevo espera en cola: no se
-        // pisa el diálogo ni se pierde el anterior.
-        setPendingIfNotResolved(pending);
-        if (queueLength > 1 && !deduplicated) {
+        if (result.decision === "busy-drop") {
+          // Otro CSV en el hueco: el nuevo no se encola (un solo
+          // hueco, como la versión base).
           addAlert(
-            "CSV recibido y guardado en cola: se procesará tras el anterior",
-            "info"
+            "Ya hay una importación de Parking OK en curso. Comparte el CSV de nuevo cuando termine.",
+            "warning"
           );
         }
-        if (__DEV__) console.log("[LPD][CSV-QUEUE] CSV copiado a almacenamiento temporal");
+        applyPendingShare(result.pending);
       } catch (error) {
-        queuedShareKeysRef.current.delete(key);
-        console.error("[LPD][CSV-QUEUE] No se pudo guardar el CSV temporal", error);
+        console.error("[LPD][SHARE] No se pudo preparar el CSV compartido", error);
         addAlert(
           error instanceof Error &&
             error.message.startsWith("El archivo CSV es demasiado grande")
@@ -372,146 +348,173 @@ function RootNavigatorContent({
     })();
   }, [isReady, hasShareIntent, shareIntent.files, resetShareIntent, addAlert]);
 
-  // Recuperar una cola creada antes de un cierre, remount o bloqueo,
-  // y también al volver a primer plano: una entrada que quedara sin
-  // diálogo (carrera al avanzar la cola, diálogo perdido) no debe
-  // esperar a reiniciar la app para reaparecer.
+  // Recuperación SOLO al montar: un CSV que quedó en el hueco
+  // antes de un cierre/remount vuelve a mostrar su diálogo una
+  // vez. Sin recuperación al volver a primer plano (esa capa
+  // re-mostraba pendientes ya resueltos).
   useEffect(() => {
-    if (!appIsActive) return;
-    void loadPendingParkingOkShare()
-      .then((pending) => setPendingIfNotResolved(pending))
+    const versionAtMount = shareStateVersionRef.current;
+    void loadPendingParkingOkShare({ recoverImporting: true })
+      .then((pending) => {
+        if (pending && shareStateVersionRef.current === versionAtMount) {
+          applyPendingShare(pending);
+        }
+      })
       .catch((error) => {
-        console.error("[LPD][CSV-QUEUE] No se pudo recuperar la cola", error);
+        console.error("[LPD][SHARE] No se pudo recuperar el CSV compartido", error);
       });
-  }, [appIsActive]);
+    // Solo al montar.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  useEffect(() => {
-    if (
-      !pendingParkingShare ||
-      shownShareRef.current === pendingParkingShare.uri ||
-      !startupReady ||
-      !lockStatusReady ||
-      isLocked ||
-      platesLoading ||
-      !appIsActive
-    ) {
+  // Armar el retorno en un atrás (moveTaskToBack) al resolverse el
+  // CSV, con la ruta actual al resolver.
+  const armShareReturn = () => {
+    shareReturnArmedRef.current = {
+      pathname: pathnameRef.current,
+      at: Date.now(),
+    };
+  };
+
+  const resolveShare = async (pending: PendingParkingOkShare) => {
+    await resolveParkingOkShare(pending.id);
+    applyPendingShare(null);
+    armShareReturn();
+  };
+
+  const attemptShareImport = async (pending: PendingParkingOkShare) => {
+    // Reclamar el hueco: si ya estaba resuelto, ya se está
+    // importando o el fichero ya no existe, claim devuelve null y
+    // se cierra en silencio. Nada de diálogo de reintento por una
+    // copia duplicada (ese era el tercer diálogo).
+    const claimed = await claimParkingOkShareImport(pending.id);
+    if (!claimed) {
+      const current = await loadPendingParkingOkShare();
+      applyPendingShare(current);
+      if (!current) armShareReturn();
+      return;
+    }
+    applyPendingShare(claimed);
+
+    let result: string;
+    try {
+      const { importParkingOkCSV } = await import("@/lib/parking-ok-csv-import");
+      const parkingOkChangeStorage = await import("@/lib/parking-ok-storage");
+      const versionBefore = parkingOkChangeStorage.getParkingOkChangeVersion();
+
+      result = await importParkingOkCSV(
+        { uri: claimed.uri, name: claimed.name },
+        addAlert,
+        () => false,
+        () => {},
+      );
+
+      await parkingOkChangeStorage.refreshParkingOkChangesAndWait(versionBefore);
+    } catch (error) {
+      console.error("[LPD][SHARE] Error importando el CSV compartido", error);
+      result = "io-error";
+    }
+
+    if (result === "success") {
+      console.log(
+        `[LPD][SHARE] id=${shareLogId(claimed.id)} inst=${shareInstanceTag} src=import decision=import-ok`
+      );
+      await resolveShare(claimed);
       return;
     }
 
-    shownShareRef.current = pendingParkingShare.uri;
-
-    // Tras importar con éxito o descartar, se pasa al siguiente CSV
-    // de la cola (si lo hay) y el efecto muestra su diálogo.
-    // shownShareRef se limpia DESPUÉS de cargar el siguiente: antes
-    // se limpiaba antes del await y, si un dep del efecto cambiaba
-    // en esa ventana (platesLoading al refrescar tras importar,
-    // appIsActive), el efecto re-mostraba el diálogo del CSV ya
-    // importado. Y el setPending es funcional para no pisar un CSV
-    // nuevo encolado mientras se avanzaba.
-    const advanceQueue = async (fromUri: string) => {
-      const loaded = await loadPendingParkingOkShare();
-      // Anti-resurrección: si la carga devuelve un CSV ya resuelto
-      // en esta sesión (carrera con la recuperación en primer
-      // plano), no se vuelve a mostrar.
-      const next =
-        loaded && resolvedShareUrisRef.current.has(loaded.uri)
-          ? null
-          : loaded;
-      shownShareRef.current = null;
-      setPendingParkingShare((current) =>
-        current && current.uri !== fromUri ? current : next
+    if (result === "busy" || result === "cancelled") {
+      // Ocupado no es un fallo: sin diálogo de reintento. El CSV
+      // vuelve a "pending" y su diálogo se muestra de nuevo para
+      // decidir cuando la otra importación termine.
+      console.log(
+        `[LPD][SHARE] id=${shareLogId(claimed.id)} inst=${shareInstanceTag} src=import decision=import-busy`
       );
-      if (!next) {
-        // Armar con la ruta actual AL RESOLVER (ref en vivo), no
-        // con el pathname capturado al mostrar el diálogo, que en
-        // frío podía ser inestable y desarmaba el retorno al
-        // primer atrás.
-        shareReturnArmedRef.current = {
-          pathname: pathnameRef.current,
-          at: Date.now(),
-        };
-      }
-    };
+      addAlert(
+        "Ya hay una importación de Parking OK en curso. Inténtalo de nuevo cuando termine.",
+        "warning"
+      );
+      applyPendingShare(
+        await setParkingOkShareState(claimed.id, "pending")
+      );
+      return;
+    }
 
-    const discardPending = async (pending: PendingParkingOkShare) => {
-      // Marcar resuelto antes de limpiar la cola: cualquier
-      // recuperación concurrente ya lo ve como resuelto.
-      resolvedShareUrisRef.current.add(pending.uri);
-      await clearPendingParkingOkShare(pending.uri);
-      await advanceQueue(pending.uri);
-    };
+    // invalid / io-error: reintento solo si el fichero sigue
+    // existiendo. Si ya no existe, cierre en silencio.
+    const current = await loadPendingParkingOkShare();
+    if (!current) {
+      applyPendingShare(null);
+      armShareReturn();
+      return;
+    }
+    applyPendingShare(
+      (await setParkingOkShareState(claimed.id, "error")) ?? current
+    );
+  };
 
-    const attemptImport = async (
-      pending: PendingParkingOkShare
-    ): Promise<void> => {
-      let imported = false;
+  // Diálogo del CSV compartido renderizado desde el estado: un
+  // solo diálogo posible, el del hueco. La cola FIFO (showDialog)
+  // queda para el resto de diálogos y espera debajo sin perderse.
+  const shareDialog =
+    pendingParkingShare &&
+    pendingParkingShare.state !== "importing" &&
+    startupReady &&
+    lockStatusReady &&
+    !isLocked &&
+    !platesLoading &&
+    appIsActive
+      ? pendingParkingShare.state === "error"
+        ? {
+            id: `csv:${pendingParkingShare.id}:error`,
+            title: "No se pudo importar el CSV",
+            cancelable: false,
+            message:
+              "El archivo compartido se ha conservado. ¿Quieres reintentar la importación o descartarlo?",
+            buttons: [
+              {
+                text: "Descartar",
+                style: "destructive" as const,
+                onPress: () => resolveShare(pendingParkingShare),
+              },
+              {
+                text: "Reintentar",
+                style: "default" as const,
+                onPress: () => attemptShareImport(pendingParkingShare),
+              },
+            ],
+          }
+        : {
+            id: `csv:${pendingParkingShare.id}:pending`,
+            title: "CSV recibido",
+            cancelable: false,
+            message:
+              "Se ha recibido un archivo CSV de Parking OK. ¿Quieres importarlo?",
+            buttons: [
+              {
+                text: "Cancelar",
+                style: "cancel" as const,
+                onPress: () => resolveShare(pendingParkingShare),
+              },
+              {
+                text: "Importar",
+                style: "default" as const,
+                onPress: () => attemptShareImport(pendingParkingShare),
+              },
+            ],
+          }
+      : null;
 
-      try {
-        const { importParkingOkCSV } = await import("@/lib/parking-ok-csv-import");
-        const parkingOkChangeStorage = await import("@/lib/parking-ok-storage");
-        const versionBefore = parkingOkChangeStorage.getParkingOkChangeVersion();
-
-        imported = await importParkingOkCSV(
-          { uri: pending.uri, name: pending.name },
-          addAlert,
-          () => false,
-          () => {},
-        );
-
-        await parkingOkChangeStorage.refreshParkingOkChangesAndWait(versionBefore);
-      } catch (error) {
-        console.error("[LPD][CSV-QUEUE] Error importando el CSV encolado", error);
-        imported = false;
-      }
-
-      if (imported) {
-        await discardPending(pending);
-        return;
-      }
-
-      // La importación falló: el CSV se conserva en cola (no se
-      // limpia en un finally) y se ofrece reintentar o descartar.
-      showDialog({
-        id: `csv-reintentar:${pending.uri}`,
-        title: "No se pudo importar el CSV",
-        cancelable: false,
-        message:
-          "El archivo compartido se ha conservado en cola. ¿Quieres reintentar la importación o descartarlo?",
-        buttons: [
-          {
-            text: "Descartar",
-            style: "destructive",
-            onPress: () => discardPending(pending),
-          },
-          {
-            text: "Reintentar",
-            style: "default",
-            onPress: () => attemptImport(pending),
-          },
-        ],
-      });
-    };
-
-    showDialog({
-      id: `csv-recibido:${pendingParkingShare.uri}`,
-      title: "CSV recibido",
-      cancelable: false,
-      message: "Se ha recibido un archivo CSV de Parking OK. ¿Quieres importarlo?",
-      buttons: [
-        {
-          text: "Cancelar",
-          style: "cancel",
-          onPress: () => discardPending(pendingParkingShare),
-        },
-        {
-          text: "Importar",
-          style: "default",
-          onPress: () => attemptImport(pendingParkingShare),
-        },
-      ],
-    });
-  }, [pendingParkingShare, startupReady, lockStatusReady, isLocked, platesLoading, appIsActive, showDialog, addAlert]);
-
+  const shareDialogShownRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!shareDialog || shareDialogShownRef.current === shareDialog.id) {
+      return;
+    }
+    shareDialogShownRef.current = shareDialog.id;
+    console.log(
+      `[LPD][SHARE] id=${shareLogId(pendingParkingShare?.id)} inst=${shareInstanceTag} src=dialog decision=show`
+    );
+  }, [shareDialog, pendingParkingShare]);
 
   useEffect(() => {
     if (Platform.OS === 'web' || !lockEnabled) return;
@@ -561,7 +564,10 @@ function RootNavigatorContent({
               <GestureHandlerRootView style={{ flex: 1 }}>
                 <Stack screenOptions={{ headerShown: false }} />
                 <AlertsOverlay alerts={alerts} onRemoveAlert={removeAlert} />
-                <AppDialogOverlay dialog={dialog} onClose={closeDialog} />
+                <AppDialogOverlay
+                  dialog={shareDialog ?? dialog}
+                  onClose={shareDialog ? () => {} : closeDialog}
+                />
                 <StatusBar style="auto" />
                 {showStartupOverlay ? (
                   <View
