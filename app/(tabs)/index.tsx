@@ -30,6 +30,7 @@ import { useLock } from "@/lib/lock-context";
 import type { LicensePlateEntry, GeoLocation } from "@/types/license-plate";
 import type { ParkingTypeId } from "@/constants/parking-types";
 import Constants from "expo-constants";
+import * as FileSystem from "expo-file-system/legacy";
 import TextRecognition from "@react-native-ml-kit/text-recognition";
 import { extractSpanishPlateFromOcr } from "@/lib/license-plate-ocr";
 
@@ -536,6 +537,7 @@ export default function CameraScreen() {
   const takePicture = useCallback(async () => {
     if (!cameraRef.current || isProcessing) return;
 
+    let photoUri: string | undefined;
     try {
       setIsProcessing(true);
       const startTime = Date.now();
@@ -544,6 +546,7 @@ export default function CameraScreen() {
         quality: 1,
         shutterSound: false,
       });
+      photoUri = photo.uri;
       
       if (__DEV__) console.log(`Foto capturada localmente con zoom: ${(1 + (zoom / 0.6) * 3).toFixed(1)}x`);
 
@@ -616,6 +619,14 @@ export default function CameraScreen() {
     } finally {
       setIsProcessing(false);
       setIsDetecting(false);
+      // La foto es temporal (solo para el OCR, no se guarda como
+      // evidencia): borrarla siempre para que no se acumule en caché.
+      // Fire-and-forget, no bloquea la siguiente detección.
+      if (photoUri) {
+        FileSystem.deleteAsync(photoUri, { idempotent: true }).catch(
+          () => {}
+        );
+      }
     }
   }, [isProcessing, zoom, addAlert, plates, addPlate, anonymizePlate]);
 
