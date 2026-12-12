@@ -15,17 +15,47 @@ export function isPlateEncrypted(plateText: string): boolean {
   return /^[A-Za-z0-9+/=]+$/.test(plateText) && plateText.length > 20;
 }
 
-/** Cifra una matrícula usando AES y devuelve Base64 compatible con CryptoJS. */
+/**
+ * Cifra una matrícula usando AES y devuelve Base64 compatible con
+ * CryptoJS.
+ *
+ * Fail-closed: sin contraseña, con matrícula vacía o ante cualquier
+ * fallo de cifrado lanza un error en vez de devolver el texto plano.
+ * Devolver la matrícula en claro hacía que guardar/exportar con LOPD
+ * activo pudiera persistir o compartir matrículas sin cifrar
+ * anunciando éxito. Los llamadores ya tratan el error (diálogo o
+ * alerta existente) y no escriben nada.
+ */
 export function encryptPlate(plateText: string, password: string): string {
-  if (!plateText || !password) return plateText;
+  if (!plateText) {
+    throw new Error("No se puede cifrar una matrícula vacía.");
+  }
+
+  if (!password) {
+    throw new Error(
+      "El cifrado LOPD está activo, pero no se encontró la contraseña maestra. No se ha guardado ni exportado nada en claro."
+    );
+  }
+
   if (isPlateEncrypted(plateText)) return plateText;
 
+  let encrypted: string;
   try {
-    return CryptoJS.AES.encrypt(plateText.toUpperCase(), password).toString();
+    encrypted = CryptoJS.AES.encrypt(plateText.toUpperCase(), password).toString();
   } catch (error) {
     console.error("Error cifrando matrícula:", error);
-    return plateText;
+    throw new Error(
+      "No se ha podido cifrar una matrícula. No se ha guardado ni exportado nada en claro."
+    );
   }
+
+  if (!isPlateEncrypted(encrypted)) {
+    throw new Error(
+      "No se ha podido verificar el cifrado de una matrícula. No se ha guardado ni exportado nada en claro."
+    );
+  }
+
+  return encrypted;
 }
 
 /** Descifra una matrícula y valida que el resultado mantenga el formato español. */

@@ -19,6 +19,13 @@ describe("security helpers", () => {
     expect(decryptPlate(encrypted, "contraseña-incorrecta")).toBeNull();
   });
 
+  it("fail-closed: sin contraseña lanza en vez de devolver texto plano", () => {
+    expect(() => encryptPlate(plainPlate, "")).toThrow(
+      /contraseña maestra/
+    );
+    expect(() => encryptPlate("", appPassword)).toThrow(/vacía/);
+  });
+
   it("does not double-encrypt an already encrypted plate", () => {
     const encrypted = encryptPlate(plainPlate, appPassword);
 

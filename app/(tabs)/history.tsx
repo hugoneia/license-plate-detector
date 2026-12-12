@@ -41,6 +41,11 @@ import { groupLicensePlates } from "@/lib/grouping";
 import { formatCoords } from "@/lib/format";
 import { serializePlateCsv } from "@/lib/csv-serializers";
 import {
+  encryptPlate,
+  getMasterPassword,
+  isEncryptionEnabled,
+} from "@/lib/crypto";
+import {
   clearHistoryDateFilter,
   loadHistoryDateFilterRaw,
   loadSpecialOptionsVisible,
@@ -1750,11 +1755,32 @@ export default function HistoryScreen() {
         return;
       }
 
-      // Sin comillas en coordenadas, como siempre en Historial
-      // (la exportación de Ajustes sí las pone; no homogeneizar).
+      // Con LOPD activo la exportación va cifrada igual que en
+      // Ajustes; sin contraseña maestra no se exporta en claro
+      // (antes Historial exportaba siempre en claro, también con
+      // LOPD activo). Sin comillas en coordenadas, como siempre en
+      // Historial (la exportación de Ajustes sí las pone; no
+      // homogeneizar).
+      const encryptionActive = await isEncryptionEnabled();
+      const masterPassword = encryptionActive
+        ? await getMasterPassword()
+        : null;
+
+      if (encryptionActive && !masterPassword) {
+        addAlert(
+          "No se puede exportar: falta la contraseña maestra",
+          "error"
+        );
+        return;
+      }
+
       const csvContent = serializePlateCsv(plates, {
         quoteCoordinates: false,
         lugarCode: (entry) => getParkingType(entry.parkingLocation).code,
+        plateTransform:
+          encryptionActive && masterPassword
+            ? (plate) => encryptPlate(plate, masterPassword)
+            : undefined,
       });
       const shared = await shareCsvFile(
         `matrículas_${Date.now()}.csv`,

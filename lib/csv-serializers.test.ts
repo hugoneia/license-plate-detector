@@ -54,6 +54,20 @@ describe("serializePlateCsv (salida byte a byte)", () => {
   });
 });
 
+describe("serializePlateCsv fail-closed", () => {
+  it("si plateTransform lanza (cifrado sin contraseña), no se genera CSV en claro", () => {
+    expect(() =>
+      serializePlateCsv([withGps], {
+        quoteCoordinates: true,
+        lugarCode: () => "OK",
+        plateTransform: () => {
+          throw new Error("sin contraseña maestra");
+        },
+      })
+    ).toThrow(/sin contraseña/);
+  });
+});
+
 describe("otros serializadores", () => {
   it("zonas: nombre sin escapar y toFixed(6)", () => {
     expect(

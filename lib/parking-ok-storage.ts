@@ -336,12 +336,20 @@ export async function saveParkingOkEntries(
 
   const entriesToStore = entries.map((entry) => {
     const normalizedPlate = normalizeLicensePlate(entry.licensePlate);
+    const storedPlate = password
+      ? encryptPlate(normalizedPlate, password)
+      : normalizedPlate;
+
+    // Fail-closed: con LOPD activo nunca se persiste en claro.
+    if (password && !isPlateEncrypted(storedPlate)) {
+      throw new Error(
+        "No se ha podido cifrar una matrícula de Parking OK. No se ha guardado nada en claro."
+      );
+    }
 
     return {
       ...entry,
-      licensePlate: password
-        ? encryptPlate(normalizedPlate, password)
-        : normalizedPlate,
+      licensePlate: storedPlate,
     };
   });
 

@@ -170,10 +170,18 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
       // 5. Sin backup previo a la escritura: ver la política de
       // backup junto a LEGACY_BACKUP_KEY.
 
-      // 6. Cifrar si LOPD está activo
+      // 6. Cifrar si LOPD está activo. Fail-closed: con LOPD activo y
+      // sin contraseña maestra no se escribe nada (antes se guardaba
+      // en claro). El error sube al llamador, que ya lo muestra.
       const encryptionActive = await isEncryptionEnabled();
       const masterPass = encryptionActive ? await getMasterPassword() : null;
       setCachedMasterPass(masterPass);
+
+      if (encryptionActive && !masterPass) {
+        throw new Error(
+          "El cifrado LOPD está activo, pero no se encontró la contraseña maestra. No se ha guardado nada en claro."
+        );
+      }
 
       const currentPlainById = new Map(currentPlainEntries.map((entry) => [entry.id, entry]));
       const currentRawById = new Map(currentRawEntries.map((entry) => [entry.id, entry]));
@@ -192,6 +200,17 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
 
         return { ...entry, licensePlate: plate };
       });
+
+      // Verificación final fail-closed: con LOPD activo ningún
+      // registro puede persistirse con la matrícula en claro.
+      if (
+        encryptionActive &&
+        toStore.some((entry) => !isPlateEncrypted(entry.licensePlate))
+      ) {
+        throw new Error(
+          "Se detectó una matrícula sin cifrar con LOPD activo. No se ha guardado nada."
+        );
+      }
 
       // 7. Escribir a AsyncStorage de forma atómica
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));

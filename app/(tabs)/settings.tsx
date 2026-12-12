@@ -1272,8 +1272,17 @@ export default function SettingsScreen() {
                     return;
                   }
                   finalPlate = decrypted;
-                } else if (encryptionEnabled && masterPassword) {
-                  // CASO B: CSV plano + App cifrada - cifrar
+                } else if (encryptionEnabled) {
+                  // CASO B: CSV plano + App cifrada - cifrar.
+                  // Fail-closed: sin contraseña no se importa en claro.
+                  if (!masterPassword) {
+                    setErrorMessage(
+                      `El cifrado LOPD está activo, pero no se encontró la contraseña maestra. No se ha importado nada en claro.`
+                    );
+                    setErrorModalVisible(true);
+                    resolve(null);
+                    return;
+                  }
                   finalPlate = encryptPlate(licensePlate, masterPassword);
                 }
                 // CASO A: CSV plano + App plano - no hacer nada

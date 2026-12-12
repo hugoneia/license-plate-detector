@@ -117,13 +117,19 @@ async function encodeEntries(
       throw new Error("No se encontró la contraseña maestra para cifrar los domicilios.");
     }
 
+    const payload = CryptoJS.AES.encrypt(
+      JSON.stringify(entries),
+      password
+    ).toString();
+
+    if (!payload) {
+      throw new Error("No se han podido cifrar los domicilios. No se ha guardado nada en claro.");
+    }
+
     const stored: EncryptedStorage = {
       version: STORAGE_VERSION,
       encrypted: true,
-      payload: CryptoJS.AES.encrypt(
-        JSON.stringify(entries),
-        password
-      ).toString(),
+      payload,
     };
 
     return JSON.stringify(stored);
