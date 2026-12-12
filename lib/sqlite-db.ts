@@ -74,6 +74,17 @@ const META_CHANGE_VERSION = "parking_ok_change_version";
 const META_QUARANTINE_REPORTED = "quarantine_reported_count";
 
 let db: SQLiteDatabase | null = null;
+let migrationBlockedThisBoot = false;
+
+/**
+ * Impide migrar a SQLite en este arranque (p. ej. si la migración
+ * previa de ids opacos falló: no se migran ids con matrícula en
+ * claro). Si la migración ya estaba hecha, no tiene efecto. Se
+ * reintenta en el próximo arranque.
+ */
+export function blockSqliteMigrationForThisBoot(): void {
+  migrationBlockedThisBoot = true;
+}
 let initPromise: Promise<StorageInitResult> | null = null;
 let initResult: StorageInitResult | null = null;
 
@@ -214,6 +225,20 @@ async function initialize(): Promise<StorageInitResult> {
     const fatalError = await recoverLopdJournal();
     return {
       mode: "sqlite",
+      migratedNow: false,
+      migrationError: null,
+      quarantinedCount: 0,
+      fatalError,
+    };
+  }
+
+  if (migrationBlockedThisBoot) {
+    // Una migración previa (ids opacos) falló en este arranque: no
+    // se migra a SQLite hasta que aquella se complete. La base de
+    // datos aún no contiene datos, así que el fallback es seguro.
+    const fatalError = await recoverLopdJournalFallback();
+    return {
+      mode: "asyncstorage",
       migratedNow: false,
       migrationError: null,
       quarantinedCount: 0,

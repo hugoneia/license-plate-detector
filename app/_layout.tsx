@@ -13,6 +13,12 @@ import { LockScreen } from "@/components/lock-screen";
 import { PlateDataProvider, usePlates } from "@/lib/plate-context";
 import { preloadParkingOkEntries } from "@/lib/parking-ok-storage";
 import { runOpaqueIdMigration } from "@/lib/opaque-id-migration";
+import { registerLopdRecovery } from "@/lib/lopd-migration";
+import {
+  blockSqliteMigrationForThisBoot,
+  consumeQuarantineNotice,
+  ensureStorageReady,
+} from "@/lib/sqlite-db";
 import { PlateAnonymizationProvider } from "@/lib/plate-anonymization-context";
 import { LockProvider, useLock } from "@/lib/lock-context";
 import { AlertsProvider, useAlerts } from "@/hooks/use-alerts";
@@ -43,7 +49,14 @@ export const unstable_settings = {
   anchor: "(tabs)",
 };
 
-function RootNavigatorContent({ opaqueIdMigrationFailed }: { opaqueIdMigrationFailed: boolean }) {
+export type StartupWarnings = {
+  opaqueIdMigrationFailed: boolean;
+  sqliteMigrationFailed: boolean;
+  fatalError: string | null;
+  quarantinedCount: number;
+};
+
+function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWarnings }) {
   const pathname = usePathname();
   const rootNavigationState = useRootNavigationState();
 
@@ -90,18 +103,62 @@ function RootNavigatorContent({ opaqueIdMigrationFailed }: { opaqueIdMigrationFa
     useState<PendingParkingOkShare | null>(null);
   const migrationWarningShownRef = useRef(false);
 
+  // Avisos de arranque (migraciones y cuarentena), una sola vez.
+  // La cola de diálogos los muestra en orden si hay varios.
   useEffect(() => {
-    if (!opaqueIdMigrationFailed || migrationWarningShownRef.current) {
+    if (migrationWarningShownRef.current) {
+      return;
+    }
+    const {
+      opaqueIdMigrationFailed,
+      sqliteMigrationFailed,
+      fatalError,
+      quarantinedCount,
+    } = startupWarnings;
+    if (
+      !opaqueIdMigrationFailed &&
+      !sqliteMigrationFailed &&
+      !fatalError &&
+      quarantinedCount === 0
+    ) {
       return;
     }
     migrationWarningShownRef.current = true;
-    showDialog({
-      title: "Aviso de seguridad",
-      message:
-        "No se pudo completar la migración de identificadores internos. Tus datos están intactos y se reintentará al volver a abrir la aplicación.",
-      buttons: [{ text: "Aceptar" }],
-    });
-  }, [opaqueIdMigrationFailed, showDialog]);
+
+    if (opaqueIdMigrationFailed) {
+      showDialog({
+        title: "Aviso de seguridad",
+        message:
+          "No se pudo completar la migración de identificadores internos. Tus datos están intactos y se reintentará al volver a abrir la aplicación.",
+        buttons: [{ text: "Aceptar" }],
+      });
+    }
+    if (sqliteMigrationFailed) {
+      showDialog({
+        title: "Aviso",
+        message:
+          "No se pudo completar la migración a la nueva base de datos. Tus datos están intactos en el almacenamiento anterior y se reintentará al volver a abrir la aplicación.",
+        buttons: [{ text: "Aceptar" }],
+      });
+    }
+    if (fatalError) {
+      showDialog({
+        title: "Aviso",
+        message: fatalError,
+        buttons: [{ text: "Aceptar" }],
+      });
+    }
+    if (quarantinedCount > 0) {
+      showDialog({
+        title: "Aviso",
+        message:
+          quarantinedCount === 1
+            ? "Se apartó 1 registro dañado que no se pudo leer. El resto de tus datos está intacto."
+            : `Se apartaron ${quarantinedCount} registros dañados que no se pudieron leer. El resto de tus datos está intacto.`,
+        buttons: [{ text: "Aceptar" }],
+      });
+    }
+  }, [startupWarnings, showDialog]);
   const queuedShareRef = useRef<string | null>(null);
   const shownShareRef = useRef<string | null>(null);
 
@@ -313,34 +370,80 @@ export default function RootLayout() {
 
   const instanceId = instanceIdRef.current;
 
-  // Migración única de ids con matrícula en claro a ids opacos, antes
-  // de montar los proveedores que leen license_plates/Parking OK: así
-  // ninguna pantalla llega a ver ids antiguos ni referencias HomeOK
-  // a medio remapear. En arranques posteriores es una sola lectura de
-  // la marca de migración hecha. Si falla, la app arranca igual con
-  // los datos intactos, avisa y reintenta en el próximo arranque.
-  const [opaqueIdMigrationState, setOpaqueIdMigrationState] = useState<
-    "pending" | "done" | "failed"
+  // Migraciones de arranque antes de montar los proveedores que
+  // leen matrículas/Parking OK/domicilios, en este orden:
+  // 1. Ids opacos (AsyncStorage): ninguna pantalla ve ids antiguos
+  //    ni referencias HomeOK a medio remapear.
+  // 2. SQLite (Fase 2): migración transaccional verificada desde
+  //    AsyncStorage, que queda intacto como respaldo de esta fase.
+  //    Si la de ids opacos falló, la de SQLite se pospone al
+  //    próximo arranque para no migrar ids con matrícula en claro.
+  // En arranques posteriores son lecturas de marcas. Si algo falla,
+  // la app arranca igual con los datos intactos, avisa con diálogo
+  // y reintenta en el próximo arranque.
+  const [startupState, setStartupState] = useState<
+    "pending" | "done"
   >("pending");
+  const [startupWarnings, setStartupWarnings] = useState<StartupWarnings>({
+    opaqueIdMigrationFailed: false,
+    sqliteMigrationFailed: false,
+    fatalError: null,
+    quarantinedCount: 0,
+  });
 
   useEffect(() => {
     let cancelled = false;
 
-    void runOpaqueIdMigration()
-      .then((result) => {
+    void (async () => {
+      const warnings: StartupWarnings = {
+        opaqueIdMigrationFailed: false,
+        sqliteMigrationFailed: false,
+        fatalError: null,
+        quarantinedCount: 0,
+      };
+
+      try {
+        const result = await runOpaqueIdMigration();
         if (!result.alreadyDone) {
           console.log("[LPD][OPAQUE-ID] Migración de ids completada", result);
         }
-        if (!cancelled) {
-          setOpaqueIdMigrationState("done");
-        }
-      })
-      .catch((error) => {
+      } catch (error) {
         console.error("[LPD][OPAQUE-ID] Migración de ids fallida:", error);
-        if (!cancelled) {
-          setOpaqueIdMigrationState("failed");
+        warnings.opaqueIdMigrationFailed = true;
+        blockSqliteMigrationForThisBoot();
+      }
+
+      registerLopdRecovery();
+      try {
+        const storage = await ensureStorageReady();
+        if (storage.migratedNow) {
+          console.log("[LPD][SQLITE] Migración a SQLite completada", storage);
         }
-      });
+        if (storage.migrationError && !warnings.opaqueIdMigrationFailed) {
+          console.error(
+            "[LPD][SQLITE] Migración a SQLite fallida:",
+            storage.migrationError
+          );
+          warnings.sqliteMigrationFailed = true;
+        }
+        warnings.fatalError = storage.fatalError;
+        warnings.quarantinedCount = await consumeQuarantineNotice();
+      } catch (error) {
+        // Base de datos ya migrada pero ilegible: no se vuelve al
+        // almacenamiento antiguo (perdería registros). La app
+        // arranca, avisa y las lecturas fallan de forma visible.
+        console.error("[LPD][SQLITE] Error grave de almacenamiento:", error);
+        warnings.fatalError =
+          error instanceof Error
+            ? error.message
+            : "No se pudo abrir la base de datos de registros.";
+      }
+
+      if (!cancelled) {
+        setStartupWarnings(warnings);
+        setStartupState("done");
+      }
+    })();
 
     return () => {
       cancelled = true;
@@ -353,7 +456,7 @@ export default function RootLayout() {
   // de leerlos al ganar el foco. Si falla, HISTORIAL reintenta al
   // entrar como hasta ahora.
   useEffect(() => {
-    if (opaqueIdMigrationState === "pending") {
+    if (startupState === "pending") {
       return;
     }
 
@@ -363,7 +466,7 @@ export default function RootLayout() {
         error
       );
     });
-  }, [opaqueIdMigrationState]);
+  }, [startupState]);
 
   useEffect(() => {
     if (__DEV__) {
@@ -377,7 +480,7 @@ export default function RootLayout() {
     };
   }, [instanceId]);
 
-  if (opaqueIdMigrationState === "pending") {
+  if (startupState === "pending") {
     return null;
   }
 
@@ -389,7 +492,7 @@ export default function RootLayout() {
           <PlateAnonymizationProvider>
             <AlertsProvider>
               <AppDialogProvider>
-                <RootNavigatorContent opaqueIdMigrationFailed={opaqueIdMigrationState === "failed"} />
+                <RootNavigatorContent startupWarnings={startupWarnings} />
               </AppDialogProvider>
             </AlertsProvider>
           </PlateAnonymizationProvider>
