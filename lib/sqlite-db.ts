@@ -116,24 +116,25 @@ export function ensureStorageReady(): Promise<StorageInitResult> {
   return initPromise;
 }
 
-function loadSqliteModule(): typeof import("expo-sqlite") | null {
+async function loadSqliteModule(): Promise<
+  typeof import("expo-sqlite") | null
+> {
   // En web no se usa SQLite (la app es Android; el fallback
   // AsyncStorage mantiene el comportamiento web anterior).
   if (typeof document !== "undefined") {
     return null;
   }
   try {
-    // Require perezoso: en tests (Node) expo-sqlite no carga y se
+    // Import perezoso: en tests (Node) expo-sqlite no carga y se
     // cae al fallback sin romper los mocks existentes.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require("expo-sqlite") as typeof import("expo-sqlite");
+    return await import("expo-sqlite");
   } catch {
     return null;
   }
 }
 
 async function openDatabase(): Promise<SQLiteDatabase | null> {
-  const sqlite = loadSqliteModule();
+  const sqlite = await loadSqliteModule();
   if (!sqlite) {
     return null;
   }
