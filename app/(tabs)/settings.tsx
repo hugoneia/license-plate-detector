@@ -50,20 +50,13 @@ import { useLock } from "@/lib/lock-context";
 import { normalizePlateCompact } from "@/lib/license-plate";
 import { getParkingType } from "@/constants/parking-types";
 import {
-  addParkingOkEntries,
   clearParkingOkEntries,
   loadParkingOkEntries,
-  saveParkingOkEntries,
-  type ParkingOkEntry,
 } from "@/lib/parking-ok-storage";
 import {
   loadHomeLocations,
   saveHomeLocations,
 } from "@/lib/home-location-storage";
-import {
-  planParkingOkImport,
-  type ParkingOkImportCandidate,
-} from "@/lib/parking-ok-import";
 import { usePlateAnonymization } from "@/lib/plate-anonymization-context";
 import {
   disableLopdEncryption,
