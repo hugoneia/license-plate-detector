@@ -31,7 +31,6 @@ const config: ExpoConfig = {
   icon: "./assets/images/icon.png",
   scheme: env.scheme,
   userInterfaceStyle: "automatic",
-  newArchEnabled: true,
   ios: {
     supportsTablet: true,
     bundleIdentifier: env.iosBundleId,
@@ -46,7 +45,6 @@ const config: ExpoConfig = {
       backgroundImage: "./assets/images/android-icon-background.png",
       monochromeImage: "./assets/images/android-icon-monochrome.png",
     },
-    edgeToEdgeEnabled: true,
     predictiveBackGestureEnabled: false,
     versionCode: 20208,
     package: env.androidPackage,
@@ -86,7 +84,7 @@ const config: ExpoConfig = {
     "./plugins/with-primary-color",
     "expo-router",
     // singleTask en MainActivity vía plugin propio: la clave
-    // android.activityLaunchMode no existe en Expo SDK 54 y se
+    // android.activityLaunchMode no existe en Expo (verificado SDK 54; se mantiene el plugin en SDK 57) y se
     // ignoraría (ver plugins/with-main-activity-single-task.js).
     "./plugins/with-main-activity-single-task",
     // AsyncStorage_db_size_in_MB=50 en gradle.properties (techo de la
@@ -144,8 +142,8 @@ const config: ExpoConfig = {
         android: {
           buildArchs: ["armeabi-v7a", "arm64-v8a"],
           minSdkVersion: 24,
-          compileSdkVersion: 35,
-          targetSdkVersion: 35,
+          compileSdkVersion: 36,
+          targetSdkVersion: 36,
         },
       },
     ],
