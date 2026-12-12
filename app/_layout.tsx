@@ -47,6 +47,7 @@ function RootNavigatorContent() {
   const rootNavigationState = useRootNavigationState();
 
   useEffect(() => {
+    if (!__DEV__) return;
     console.log("[LPD][NAV-DIAG] Estado Root Navigation", {
       pathname,
       key: rootNavigationState?.key ?? null,
@@ -62,15 +63,17 @@ function RootNavigatorContent() {
   );
 
   useEffect(() => {
-    console.log("[LPD][CSV-DIAG] Ruta activa", pathname);
+    if (__DEV__) console.log("[LPD][CSV-DIAG] Ruta activa", pathname);
   }, [pathname]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
-      console.log("[LPD][CSV-DIAG] AppState", {
-        from: AppState.currentState,
-        to: state,
-      });
+      if (__DEV__) {
+        console.log("[LPD][CSV-DIAG] AppState", {
+          from: AppState.currentState,
+          to: state,
+        });
+      }
       setAppIsActive(state === "active");
     });
 
@@ -258,10 +261,14 @@ export default function RootLayout() {
   }, []);
 
   useEffect(() => {
-    console.log("[LPD][NAV-DIAG] RootLayout montado", { instanceId });
+    if (__DEV__) {
+      console.log("[LPD][NAV-DIAG] RootLayout montado", { instanceId });
+    }
 
     return () => {
-      console.log("[LPD][NAV-DIAG] RootLayout desmontado", { instanceId });
+      if (__DEV__) {
+        console.log("[LPD][NAV-DIAG] RootLayout desmontado", { instanceId });
+      }
     };
   }, [instanceId]);
 

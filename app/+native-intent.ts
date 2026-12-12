@@ -54,17 +54,21 @@ export async function redirectSystemPath({
   path: string;
   initial: boolean;
 }) {
-  console.log("[LPD][NAV-DIAG] redirectSystemPath entrada", {
-    path,
-    initial,
-  });
+  if (__DEV__) {
+    console.log("[LPD][NAV-DIAG] redirectSystemPath entrada", {
+      path,
+      initial,
+    });
+  }
   try {
     const traceResult = (reason: string, result: string) => {
-      console.log("[LPD][NAV-DIAG] redirectSystemPath resultado", {
-        reason,
-        result,
-        initial,
-      });
+      if (__DEV__) {
+        console.log("[LPD][NAV-DIAG] redirectSystemPath resultado", {
+          reason,
+          result,
+          initial,
+        });
+      }
       return result;
     };
     const isGenericRootUri = /^licenseplatedetector:\/\/?\/?$/i.test(path);
@@ -75,17 +79,21 @@ export async function redirectSystemPath({
       ? null
       : toKnownDeepLinkPath(path);
 
-    console.log("[LPD][NAV-DIAG] Clasificación de URL", {
-      isGenericRootUri,
-      isShareExtensionUri,
-      knownDeepLinkPath,
-      initial,
-    });
-
-    if (isShareExtensionUri) {
-      console.log("[LPD][CSV-DIAG] URL de extensión compartida", {
+    if (__DEV__) {
+      console.log("[LPD][NAV-DIAG] Clasificación de URL", {
+        isGenericRootUri,
+        isShareExtensionUri,
+        knownDeepLinkPath,
         initial,
       });
+    }
+
+    if (isShareExtensionUri) {
+      if (__DEV__) {
+        console.log("[LPD][CSV-DIAG] URL de extensión compartida", {
+          initial,
+        });
+      }
 
       // La extensión iOS está deshabilitada actualmente, pero conservamos
       // este caso para no romper el flujo si se habilita en el futuro.

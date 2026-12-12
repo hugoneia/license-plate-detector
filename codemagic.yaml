@@ -4,7 +4,7 @@ workflows:
     max_build_duration: 60
 
     environment:
-      node: 20
+      node: 22
       groups:
         - carto_credentials
 
@@ -115,13 +115,13 @@ workflows:
         script: |
           set -e
 
-          ./node_modules/.bin/tsc --noEmit
+          pnpm check
 
       - name: Ejecutar tests
         script: |
           set -e
 
-          ./node_modules/.bin/vitest run
+          pnpm test
 
       - name: Comprobar diff
         script: |
