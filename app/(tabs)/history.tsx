@@ -67,8 +67,8 @@ import {
   normalizeHistoryPlate,
   setHistorySearchQuery,
 } from "@/lib/history-command-filter";
-import { useAlerts } from "@/hooks/use-alerts";
-import { useAppDialog } from "@/hooks/use-app-dialog";
+import { useAlertActions } from "@/hooks/use-alerts";
+import { useAppDialogActions } from "@/hooks/use-app-dialog";
 import { useColors } from "@/hooks/use-colors";
 import { useBackHandler } from "@/hooks/use-back-handler";
 import { usePlates } from "@/lib/plate-context";
@@ -126,8 +126,8 @@ export default function HistoryScreen() {
   const { getCurrentLocation } = useGeolocation();
   const pushWhenReady = usePushWhenReady();
 
-  const { addAlert } = useAlerts();
-  const { showDialog } = useAppDialog();
+  const { addAlert } = useAlertActions();
+  const { showDialog } = useAppDialogActions();
   const colors = useColors();
   const { anonymizePlate } = usePlateAnonymization();
   const insets = useSafeAreaInsets();
@@ -650,51 +650,67 @@ export default function HistoryScreen() {
     location: GeoLocation | "NO GPS" | undefined,
     plate?: string
   ) {
-    // Solo se abre la ubicación de este registro. Antes, si era
-    // "NO GPS", se buscaba la última ubicación de cualquier otra
-    // matrícula y se abría etiquetada con esta: parecía su posición
-    // y no lo era. Latitud/longitud 0 son coordenadas válidas.
-    if (
-      location &&
-      location !== "NO GPS" &&
-      Number.isFinite(location.latitude) &&
-      Number.isFinite(location.longitude) &&
-      location.latitude >= -90 &&
-      location.latitude <= 90 &&
-      location.longitude >= -180 &&
-      location.longitude <= 180
-    ) {
-      const { latitude, longitude } = location;
-      const plateLabel = plate || "Vehículo";
+    // Latitud/longitud 0 son coordenadas válidas.
+    const isValidLocation = (
+      candidate: GeoLocation | "NO GPS" | undefined
+    ): candidate is GeoLocation =>
+      !!candidate &&
+      candidate !== "NO GPS" &&
+      Number.isFinite(candidate.latitude) &&
+      Number.isFinite(candidate.longitude) &&
+      candidate.latitude >= -90 &&
+      candidate.latitude <= 90 &&
+      candidate.longitude >= -180 &&
+      candidate.longitude <= 180;
 
-      const scheme =
-        Platform.OS === "ios"
-          ? "maps:0,0?q="
-          : "geo:0,0?q=";
+    let target: GeoLocation | null = null;
+    let label = plate || "Vehículo";
 
-      const latLng = `${latitude},${longitude}`;
+    if (isValidLocation(location)) {
+      target = location;
+    } else {
+      // "NO GPS": abrir Maps igualmente para seleccionar y copiar
+      // las coordenadas que luego se pegan con el editor (lápiz).
+      // Como punto de partida se centra en la detección con GPS
+      // más reciente, etiquetada como tal y no con esta matrícula:
+      // no es su posición y no se guarda nada automáticamente.
+      let latestTimestamp = -Infinity;
 
-      const url = Platform.select({
-        ios: `${scheme}${plateLabel}@${latLng}&z=21`,
-        android: `${scheme}${latLng}(${plateLabel})?z=21`,
-      });
-
-      if (url) {
-        Linking.openURL(url).catch(() => {
-          addAlert(
-            "No se pudo abrir la aplicación de mapas",
-            "error"
-          );
-        });
+      for (const entry of plates) {
+        if (
+          entry.timestamp > latestTimestamp &&
+          isValidLocation(entry.location)
+        ) {
+          latestTimestamp = entry.timestamp;
+          target = entry.location;
+        }
       }
 
-      return;
+      label = "Última ubicación registrada";
     }
 
-    addAlert(
-      "No hay ubicación disponible. Registra una detección con coordenadas.",
-      "info"
-    );
+    const scheme =
+      Platform.OS === "ios"
+        ? "maps:0,0?q="
+        : "geo:0,0?q=";
+
+    // Sin ninguna ubicación conocida en el historial, abrir Maps
+    // sin coordenadas concretas en vez de bloquear con un aviso.
+    const url = target
+      ? Platform.select({
+          ios: `${scheme}${label}@${target.latitude},${target.longitude}&z=21`,
+          android: `${scheme}${target.latitude},${target.longitude}(${label})?z=21`,
+        })
+      : scheme;
+
+    if (url) {
+      Linking.openURL(url).catch(() => {
+        addAlert(
+          "No se pudo abrir la aplicación de mapas",
+          "error"
+        );
+      });
+    }
   }
 
   async function editLocationOnMap(

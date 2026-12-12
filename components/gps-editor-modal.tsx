@@ -13,7 +13,7 @@ import * as Clipboard from "expo-clipboard";
 import { MaterialIcons } from "@expo/vector-icons";
 import { useColors } from "@/hooks/use-colors";
 import { formatCoords, parseCoordinateInput } from "@/lib/format";
-import { useAppDialog } from "@/hooks/use-app-dialog";
+import { useAppDialogActions } from "@/hooks/use-app-dialog";
 
 export interface GPSEditorModalProps {
   visible: boolean;
@@ -41,7 +41,7 @@ export function GPSEditorModal({
   const [saving, setSaving] = useState(false);
   const textInputRef = useRef<TextInput>(null);
   const colors = useColors();
-  const { showDialog } = useAppDialog();
+  const { showDialog } = useAppDialogActions();
 
   const handleTextInputFocus = () => {
     if (textInputRef.current) {
@@ -114,17 +114,6 @@ export function GPSEditorModal({
     setSaving(true);
     try {
       const saved = await onSave(parsed.latitude, parsed.longitude);
-      if (saved) onClose();
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleClearGps = async () => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      const saved = await onSave(null, null);
       if (saved) onClose();
     } finally {
       setSaving(false);
@@ -260,20 +249,6 @@ export function GPSEditorModal({
               <Text className="font-semibold text-white">Guardar</Text>
             </TouchableOpacity>
           </View>
-
-          {currentLatitude !== null && currentLongitude !== null && (
-            <TouchableOpacity
-              onPress={handleClearGps}
-              disabled={saving}
-              className="items-center py-1"
-              accessibilityRole="button"
-              accessibilityLabel="Dejar sin GPS"
-            >
-              <Text className="text-sm font-semibold" style={{ color: colors.primary }}>
-                Dejar sin GPS
-              </Text>
-            </TouchableOpacity>
-          )}
           </View>
         </View>
       </KeyboardAvoidingView>
