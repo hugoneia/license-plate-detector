@@ -50,7 +50,19 @@ const config: ExpoConfig = {
     predictiveBackGestureEnabled: false,
     versionCode: 20207,
     package: env.androidPackage,
-    permissions: ["POST_NOTIFICATIONS", "READ_EXTERNAL_STORAGE", "WRITE_EXTERNAL_STORAGE"],
+    // Sin notificaciones ni almacenamiento legacy: los CSV entran por
+    // selector de documentos / intent compartido y salen por el
+    // selector de compartir, que no necesitan esos permisos. Se
+    // bloquean además los que alguna librería pudiera declarar por
+    // su cuenta (micrófono y ubicación en segundo plano incluidos:
+    // la app solo usa cámara y ubicación en uso).
+    blockedPermissions: [
+      "android.permission.POST_NOTIFICATIONS",
+      "android.permission.READ_EXTERNAL_STORAGE",
+      "android.permission.WRITE_EXTERNAL_STORAGE",
+      "android.permission.RECORD_AUDIO",
+      "android.permission.ACCESS_BACKGROUND_LOCATION",
+    ],
     intentFilters: [
       {
         action: "VIEW",
@@ -100,25 +112,19 @@ const config: ExpoConfig = {
       "expo-camera",
       {
         cameraPermission: "Permitir a $(PRODUCT_NAME) acceder a tu cámara para detectar matrículas",
+        // Solo foto para OCR: sin micrófono (expo-camera añade
+        // RECORD_AUDIO por defecto si no se desactiva).
+        microphonePermission: false,
+        recordAudioAndroid: false,
       },
     ],
     [
       "expo-location",
       {
-        locationAlwaysAndWhenInUsePermission: "Permitir a $(PRODUCT_NAME) acceder a tu ubicación para geolocalizar las matrículas",
-      },
-    ],
-    [
-      "expo-audio",
-      {
-        microphonePermission: "Allow $(PRODUCT_NAME) to access your microphone.",
-      },
-    ],
-    [
-      "expo-video",
-      {
-        supportsBackgroundPlayback: true,
-        supportsPictureInPicture: true,
+        // Solo en uso: la app no sigue la ubicación en segundo plano.
+        locationWhenInUsePermission: "Permitir a $(PRODUCT_NAME) acceder a tu ubicación para geolocalizar las matrículas",
+        isAndroidBackgroundLocationEnabled: false,
+        isIosBackgroundLocationEnabled: false,
       },
     ],
     [
