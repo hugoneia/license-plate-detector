@@ -1,7 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, ActivityIndicator, Platform } from 'react-native';
-import * as LocalAuthentication from 'expo-local-authentication';
-import { isBiometricEnabled, verifyPinCode } from '@/lib/crypto';
+import React, { useState, useEffect, useCallback } from 'react';
+import { View, Text, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { getPinLockoutRemainingMs, verifyPinCode } from '@/lib/crypto';
 import { useColors } from '@/hooks/use-colors';
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 
@@ -14,55 +13,30 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [biometricAvailable, setBiometricAvailable] = useState(false);
-  const [biometricType, setBiometricType] = useState<'fingerprint' | 'face' | null>(null);
+  // Segundos de espera por intentos fallidos (0 = se puede probar).
+  const [waitSeconds, setWaitSeconds] = useState(0);
 
-  useEffect(() => {
-    checkBiometricAvailability();
+  const refreshWait = useCallback(async () => {
+    const remainingMs = await getPinLockoutRemainingMs();
+    setWaitSeconds(Math.ceil(remainingMs / 1000));
   }, []);
 
-  const checkBiometricAvailability = async () => {
-    try {
-      const compatible = await LocalAuthentication.hasHardwareAsync();
-      const enrolled = await LocalAuthentication.isEnrolledAsync();
-      const biometricEnabled = await isBiometricEnabled();
+  useEffect(() => {
+    void refreshWait();
+  }, [refreshWait]);
 
-      if (compatible && enrolled && biometricEnabled) {
-        setBiometricAvailable(true);
-        
-        // Detectar tipo de biometría
-        const types = await LocalAuthentication.supportedAuthenticationTypesAsync();
-        if (types.includes(LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION)) {
-          setBiometricType('face');
-        } else if (types.includes(LocalAuthentication.AuthenticationType.FINGERPRINT)) {
-          setBiometricType('fingerprint');
-        }
+  useEffect(() => {
+    if (waitSeconds <= 0) return;
+    const timer = setTimeout(() => {
+      setWaitSeconds((current) => Math.max(0, current - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [waitSeconds]);
 
-        // Intentar autenticación biométrica automáticamente
-        attemptBiometricAuth();
-      }
-    } catch (error) {
-      console.error('Error verificando biometría:', error);
-    }
-  };
-
-  const attemptBiometricAuth = async () => {
-    try {
-      setLoading(true);
-      const result = await LocalAuthentication.authenticateAsync();
-
-      if (result.success) {
-        onUnlock();
-      }
-    } catch (error) {
-      console.error('Error en autenticación biométrica:', error);
-      setError('Autenticación fallida. Usa el PIN.');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const locked = waitSeconds > 0;
 
   const handlePinPress = (digit: string) => {
+    if (locked) return;
     if (pin.length < 4) {
       setPin(pin + digit);
       setError('');
@@ -70,10 +44,12 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
   };
 
   const handleBackspace = () => {
+    if (locked) return;
     setPin(pin.slice(0, -1));
   };
 
   const handlePinSubmit = async () => {
+    if (locked || loading) return;
     if (pin.length !== 4) {
       setError('El PIN debe tener 4 dígitos');
       return;
@@ -88,6 +64,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
       } else {
         setError('PIN incorrecto');
         setPin('');
+        await refreshWait();
       }
     } catch (error) {
       console.error('Error verificando PIN:', error);
@@ -128,45 +105,9 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
             textAlign: 'center',
           }}
         >
-          {biometricType === 'face'
-            ? 'Usa Face ID o ingresa tu PIN'
-            : biometricType === 'fingerprint'
-            ? 'Usa tu huella o ingresa tu PIN'
-            : 'Ingresa tu PIN de 4 dígitos'}
+          {'Ingresa tu PIN de 4 dígitos'}
         </Text>
       </View>
-
-      {/* Botón de Biometría */}
-      {biometricAvailable && !loading && (
-        <TouchableOpacity
-          onPress={attemptBiometricAuth}
-          style={{
-            paddingVertical: 16,
-            paddingHorizontal: 32,
-            borderRadius: 12,
-            backgroundColor: colors.primary,
-            marginBottom: 32,
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 8,
-          }}
-        >
-          <MaterialIcons
-            name={biometricType === 'face' ? 'face' : 'fingerprint'}
-            size={24}
-            color="white"
-          />
-          <Text
-            style={{
-              color: 'white',
-              fontSize: 16,
-              fontWeight: '600',
-            }}
-          >
-            {biometricType === 'face' ? 'Usar Face ID' : 'Usar Huella'}
-          </Text>
-        </TouchableOpacity>
-      )}
 
       {/* Indicador de PIN */}
       <View
@@ -206,6 +147,19 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
         ))}
       </View>
 
+      {locked && (
+        <Text
+          style={{
+            color: colors.error,
+            fontSize: 14,
+            marginBottom: 16,
+            textAlign: 'center',
+          }}
+        >
+          {`Demasiados intentos. Espera ${waitSeconds} s para reintentar.`}
+        </Text>
+      )}
+
       {/* Mensaje de error */}
       {error && (
         <Text
@@ -233,7 +187,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
             <TouchableOpacity
               key={num}
               onPress={() => handlePinPress(num.toString())}
-              disabled={loading || pin.length >= 4}
+              disabled={loading || locked || pin.length >= 4}
               style={{
                 flex: 1,
                 aspectRatio: 1,
@@ -243,7 +197,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
                 borderColor: colors.border,
                 justifyContent: 'center',
                 alignItems: 'center',
-                opacity: loading || pin.length >= 4 ? 0.5 : 1,
+                opacity: loading || locked || pin.length >= 4 ? 0.5 : 1,
               }}
             >
               <Text
@@ -265,7 +219,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
             <TouchableOpacity
               key={num}
               onPress={() => handlePinPress(num.toString())}
-              disabled={loading || pin.length >= 4}
+              disabled={loading || locked || pin.length >= 4}
               style={{
                 flex: 1,
                 aspectRatio: 1,
@@ -275,7 +229,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
                 borderColor: colors.border,
                 justifyContent: 'center',
                 alignItems: 'center',
-                opacity: loading || pin.length >= 4 ? 0.5 : 1,
+                opacity: loading || locked || pin.length >= 4 ? 0.5 : 1,
               }}
             >
               <Text
@@ -297,7 +251,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
             <TouchableOpacity
               key={num}
               onPress={() => handlePinPress(num.toString())}
-              disabled={loading || pin.length >= 4}
+              disabled={loading || locked || pin.length >= 4}
               style={{
                 flex: 1,
                 aspectRatio: 1,
@@ -307,7 +261,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
                 borderColor: colors.border,
                 justifyContent: 'center',
                 alignItems: 'center',
-                opacity: loading || pin.length >= 4 ? 0.5 : 1,
+                opacity: loading || locked || pin.length >= 4 ? 0.5 : 1,
               }}
             >
               <Text
@@ -327,7 +281,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
         <View style={{ flexDirection: 'row', gap: 12 }}>
           <TouchableOpacity
             onPress={handleBackspace}
-            disabled={loading || pin.length === 0}
+            disabled={loading || locked || pin.length === 0}
             style={{
               flex: 1,
               aspectRatio: 1,
@@ -337,7 +291,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
               borderColor: colors.border,
               justifyContent: 'center',
               alignItems: 'center',
-              opacity: loading || pin.length === 0 ? 0.5 : 1,
+              opacity: loading || locked || pin.length === 0 ? 0.5 : 1,
             }}
           >
             <MaterialIcons name="backspace" size={28} color={colors.foreground} />
@@ -345,7 +299,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
 
           <TouchableOpacity
             onPress={() => handlePinPress('0')}
-            disabled={loading || pin.length >= 4}
+            disabled={loading || locked || pin.length >= 4}
             style={{
               flex: 1,
               aspectRatio: 1,
@@ -355,7 +309,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
               borderColor: colors.border,
               justifyContent: 'center',
               alignItems: 'center',
-              opacity: loading || pin.length >= 4 ? 0.5 : 1,
+              opacity: loading || locked || pin.length >= 4 ? 0.5 : 1,
             }}
           >
             <Text
@@ -371,7 +325,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
 
           <TouchableOpacity
             onPress={handlePinSubmit}
-            disabled={loading || pin.length !== 4}
+            disabled={loading || locked || pin.length !== 4}
             style={{
               flex: 1,
               aspectRatio: 1,
@@ -379,7 +333,7 @@ export function LockScreen({ onUnlock }: LockScreenProps) {
               backgroundColor: colors.primary,
               justifyContent: 'center',
               alignItems: 'center',
-              opacity: loading || pin.length !== 4 ? 0.5 : 1,
+              opacity: loading || locked || pin.length !== 4 ? 0.5 : 1,
             }}
           >
             {loading ? (

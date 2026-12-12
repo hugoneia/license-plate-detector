@@ -331,6 +331,17 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
     };
   }, [lockEnabled, setIsLocked]);
 
+  // No pintar el contenido hasta saber si hay bloqueo PIN: antes
+  // las pestañas se montaban (y se veían un instante) mientras
+  // SecureStore respondía, también con el bloqueo activado.
+  if (!lockStatusReady) {
+    return (
+      <ThemeProvider>
+        <View className="flex-1 bg-background" />
+      </ThemeProvider>
+    );
+  }
+
   return (
     <ThemeProvider>
           <SafeAreaInsetsContext.Provider value={insets}>

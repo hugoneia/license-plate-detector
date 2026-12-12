@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from "react";
-import { isLockEnabled, setLockEnabled as persistLockEnabled } from "@/lib/crypto";
+import { readLockEnabled, setLockEnabled as persistLockEnabled } from "@/lib/crypto";
 
 interface LockContextType {
   isLocked: boolean;
@@ -19,12 +19,13 @@ export function LockProvider({ children }: { children: ReactNode }) {
 
   const refreshLockStatus = async () => {
     try {
-      const enabled = await isLockEnabled();
+      const enabled = await readLockEnabled();
       setLockEnabledState(enabled);
       if (!enabled) {
         setIsLocked(false);
       }
     } catch (error) {
+      // Sin lectura fiable no se desbloquea nada (fail-closed).
       console.error("Error refreshing lock status:", error);
     }
   };
@@ -48,11 +49,25 @@ export function LockProvider({ children }: { children: ReactNode }) {
 
     const init = async () => {
       try {
-        const enabled = await isLockEnabled();
+        let enabled: boolean;
+        try {
+          enabled = await readLockEnabled();
+        } catch {
+          // Un reintento por si fue un fallo transitorio de
+          // SecureStore; si tampoco se puede leer, se asume que
+          // hay bloqueo (fail-closed) en vez de abrir la app.
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          enabled = await readLockEnabled();
+        }
         if (!mounted) return;
 
         setLockEnabledState(enabled);
         setIsLocked(enabled);
+      } catch (error) {
+        console.error("Error leyendo estado de bloqueo:", error);
+        if (!mounted) return;
+        setLockEnabledState(true);
+        setIsLocked(true);
       } finally {
         if (mounted) setLockStatusReady(true);
       }
