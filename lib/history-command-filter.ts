@@ -1,4 +1,5 @@
 import type { LicensePlateEntry } from "@/types/license-plate";
+import { normalizePlateCompact } from "./license-plate";
 
 export type HistoryCommand =
   | "OK"
@@ -45,7 +46,7 @@ export function getHistoryCommand(
 }
 
 export function normalizeHistoryPlate(plate: string): string {
-  return plate.trim().toUpperCase().replace(/\s+/g, "");
+  return normalizePlateCompact(plate);
 }
 
 export function isValidGpsLocation(location: unknown): boolean {

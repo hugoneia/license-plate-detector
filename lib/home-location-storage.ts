@@ -1,3 +1,4 @@
+import { normalizePlateCompact as normalizePlate } from "@/lib/license-plate";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import CryptoJS from "crypto-js";
 
@@ -27,10 +28,6 @@ type EncryptedStorage = {
 };
 
 type StoredHomeLocations = PlainStorage | EncryptedStorage;
-
-function normalizePlate(plate: string): string {
-  return plate.trim().toUpperCase().replace(/\s+/g, "");
-}
 
 function validateEntries(value: unknown): HomeLocation[] {
   if (!Array.isArray(value)) {

@@ -1,13 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { normalizeDecimalCommas as normalizeCoordinates } from "./format";
 
-/**
- * Función de normalización de coordenadas españolas
- * Convierte comas decimales (40,40) a puntos (40.40)
- * Mantiene la coma que separa lat,lng
- */
-function normalizeCoordinates(input: string): string {
-  return input.replace(/(\d),(\d)/g, '$1.$2');
-}
 
 describe("Coordinate Normalization", () => {
   it("should convert Spanish decimal commas to dots", () => {

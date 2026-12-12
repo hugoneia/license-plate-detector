@@ -12,6 +12,10 @@ import {
 } from "react-native";
 import { useColors } from "@/hooks/use-colors";
 import {
+  SPANISH_PLATE_REGEX,
+  autocompletePlateWithLeadingZeros,
+} from "@/lib/license-plate";
+import {
   PARKING_TYPE_LIST,
   type ParkingTypeId,
 } from "@/constants/parking-types";
@@ -28,19 +32,6 @@ interface QuickEntryModalProps {
   existingPlates?: string[];
 }
 
-// Autocompleta con ceros a la izquierda la cifra de una matrícula
-// europea (XXXXYYY) mientras se escribe: "7M" -> "0007M".
-// Solo actúa cuando la cifra no empieza por "0" y ya aparece la
-// primera consonante; no toca ningún otro texto.
-const autocompletePlateWithLeadingZeros = (value: string): string => {
-  const match = /^([1-9]\d{0,2})([BCDFGHJKLMNPRSTVWXYZ]{1,3})$/.exec(
-    value
-  );
-  if (!match) {
-    return value;
-  }
-  return `${match[1].padStart(4, "0")}${match[2]}`;
-};
 
 export function QuickEntryModal({
   visible,
@@ -64,8 +55,7 @@ export function QuickEntryModal({
   );
 
   const isValidLicensePlate = (plate: string): boolean => {
-    const plateRegex = /^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$/;
-    return plateRegex.test(plate.trim());
+    return SPANISH_PLATE_REGEX.test(plate.trim());
   };
 
   const checkPlateExists = (plate: string): boolean => {

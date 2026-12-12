@@ -1,3 +1,4 @@
+import { formatCoords, formatDateEs } from "./format";
 import type { LicensePlateEntry, GroupedLicensePlate } from "@/types/license-plate";
 
 /**
@@ -75,7 +76,7 @@ export function getUniquePlateStats(entries: LicensePlateEntry[]) {
 /** Formatea una entrada agrupada para mostrar en el historial. */
 export function formatGroupedPlateForDisplay(group: GroupedLicensePlate): string {
   const lastDate = new Date(group.lastSeen);
-  const dateStr = lastDate.toLocaleDateString("es-ES");
+  const dateStr = formatDateEs(lastDate);
   const timeStr = lastDate.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
 
   if (group.count === 1) {
@@ -106,7 +107,7 @@ export function formatGroupedPlateForFile(group: GroupedLicensePlate): string {
       entry.location === "NO GPS"
         ? "NO GPS"
         : entry.location
-          ? `${entry.location.latitude.toFixed(4)}, ${entry.location.longitude.toFixed(4)}`
+          ? formatCoords(entry.location.latitude, entry.location.longitude, 4)
           : "NO GPS";
     lines += `  ${index + 1}. ${date} | ${location}\n`;
   });

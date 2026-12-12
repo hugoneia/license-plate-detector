@@ -35,8 +35,12 @@ import type { LicensePlateEntry } from "@/types/license-plate";
 import type { ExclusionZone, ExclusionZonesConfig } from "@/types/exclusion-zone";
 import { validateMasterPassword } from "@/lib/security-validation";
 import { usePlates } from "@/lib/plate-context";
+import { normalizeDecimalCommas } from "@/lib/format";
 import { useLock } from "@/lib/lock-context";
-import { isValidSpanishPlate } from "@/lib/license-plate";
+import {
+  isValidSpanishPlate,
+  normalizePlateCompact,
+} from "@/lib/license-plate";
 import {
   getParkingTypeByCode,
   getParkingType,
@@ -507,7 +511,7 @@ export default function SettingsScreen() {
 
   // Normalizar coordenadas españolas (comas a puntos)
   function normalizeCoordinates(text: string): string {
-    return text.replace(/(\d),(\d)/g, "$1.$2");
+    return normalizeDecimalCommas(text);
   }
 
   function saveOrUpdateZone() {
@@ -941,7 +945,7 @@ export default function SettingsScreen() {
 
       const parkingEntries = await loadParkingOkEntries();
       const normalizePlate = (plate: string) =>
-        plate.trim().toUpperCase().replace(/\s+/g, "");
+        normalizePlateCompact(plate);
 
       const rows: Record<string, string>[] = [];
       let omitted = 0;
@@ -1074,7 +1078,7 @@ export default function SettingsScreen() {
       const imported: HomeLocation[] = [];
       const seenPlates = new Set<string>();
       const normalizePlate = (plate: string) =>
-        plate.trim().toUpperCase().replace(/\s+/g, "");
+        normalizePlateCompact(plate);
       const tolerance = 0.000001;
 
       for (let index = 0; index < data.length; index++) {

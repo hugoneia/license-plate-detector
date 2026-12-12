@@ -1,3 +1,4 @@
+import { SPANISH_PLATE_REGEX } from "./license-plate";
 import CryptoJS from "crypto-js";
 
 /**
@@ -7,8 +8,7 @@ import CryptoJS from "crypto-js";
 export function isPlateEncrypted(plateText: string): boolean {
   if (!plateText || plateText.length === 0) return false;
 
-  const spanishPlateRegex = /^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$/;
-  if (spanishPlateRegex.test(plateText.toUpperCase())) {
+  if (SPANISH_PLATE_REGEX.test(plateText.toUpperCase())) {
     return false;
   }
 
@@ -42,7 +42,7 @@ export function decryptPlate(
 
     if (
       decrypted &&
-      /^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$/.test(decrypted.toUpperCase())
+      SPANISH_PLATE_REGEX.test(decrypted.toUpperCase())
     ) {
       return decrypted.toUpperCase();
     }

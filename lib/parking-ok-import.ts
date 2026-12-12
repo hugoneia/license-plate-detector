@@ -1,3 +1,4 @@
+import { normalizePlateCompact as normalizePlate } from "@/lib/license-plate";
 import type { ParkingOkEntry } from "@/lib/parking-ok-storage";
 import type { HomeLocation } from "@/lib/home-location-storage";
 
@@ -14,10 +15,6 @@ export type ParkingOkImportPlan = {
   skippedExistingHomeCount: number;
   homesCreated: number;
 };
-
-function normalizePlate(plate: string): string {
-  return plate.trim().toUpperCase().replace(/\s+/g, "");
-}
 
 function entryKey(plate: string, timestamp: number): string {
   return `${normalizePlate(plate)}|${timestamp}`;

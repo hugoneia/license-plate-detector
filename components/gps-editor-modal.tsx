@@ -13,6 +13,7 @@ import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { MaterialIcons } from "@expo/vector-icons";
 import { useColors } from "@/hooks/use-colors";
+import { formatCoords, normalizeDecimalCommas } from "@/lib/format";
 import { useAppDialog } from "@/hooks/use-app-dialog";
 
 export interface GPSEditorModalProps {
@@ -84,7 +85,7 @@ export function GPSEditorModal({
   useEffect(() => {
     if (visible) {
       if (currentLatitude !== null && currentLongitude !== null) {
-        setCoordinates(`${currentLatitude.toFixed(6)},${currentLongitude.toFixed(6)}`);
+        setCoordinates(formatCoords(currentLatitude, currentLongitude, 6, ","));
       } else {
         setCoordinates("");
       }
@@ -95,7 +96,7 @@ export function GPSEditorModal({
     // Normalizar comas decimales españolas a puntos
     // Busca comas rodeadas de números (ej: 40,40 -> 40.40)
     // Mantiene la coma que separa lat,lng
-    return input.replace(/(\d),(\d)/g, '$1.$2');
+    return normalizeDecimalCommas(input);
   };
 
   const parseCoordinates = (input: string): { lat: number; lng: number } | null => {
@@ -147,7 +148,7 @@ export function GPSEditorModal({
 
   const handleCancel = () => {
     if (currentLatitude !== null && currentLongitude !== null) {
-      setCoordinates(`${currentLatitude.toFixed(6)},${currentLongitude.toFixed(6)}`);
+      setCoordinates(formatCoords(currentLatitude, currentLongitude, 6, ","));
     } else {
       setCoordinates("");
     }
@@ -178,7 +179,7 @@ export function GPSEditorModal({
             <View className="bg-background rounded p-3">
               <Text className="text-xs text-muted mb-1">Coordenadas actuales</Text>
               <Text className="text-sm text-foreground font-semibold">
-                {currentLatitude.toFixed(6)}, {currentLongitude.toFixed(6)}
+                {formatCoords(currentLatitude, currentLongitude, 6)}
               </Text>
             </View>
           ) : (

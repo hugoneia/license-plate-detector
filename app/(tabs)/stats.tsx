@@ -13,6 +13,7 @@ import { useBackHandler } from "@/hooks/use-back-handler";
 import { usePushWhenReady } from "@/hooks/use-push-when-ready";
 import type { LicensePlateEntry, GroupedLicensePlate } from "@/types/license-plate";
 import { groupLicensePlates } from "@/lib/grouping";
+import { formatCoords, formatDateEs, formatTimeEs } from "@/lib/format";
 import type { ExclusionZonesConfig } from "@/types/exclusion-zone";
 import { isInAnyExclusionZone } from "@/types/exclusion-zone";
 import { usePlates } from "@/lib/plate-context";
@@ -311,7 +312,7 @@ className="mb-2"
 
           const locationStr =
             hasGPS && typeof item.location === "object" && item.location !== null
-              ? `${item.location.latitude.toFixed(4)}, ${item.location.longitude.toFixed(4)}`
+              ? formatCoords(item.location.latitude, item.location.longitude, 4)
               : "NO GPS";
 
           const parkingType = getParkingType(
@@ -334,8 +335,8 @@ className="mb-2"
                   </Text>
 
                   <Text className="text-sm text-foreground">
-                    {date.toLocaleDateString("es-ES")}{" "}
-                    {date.toLocaleTimeString("es-ES")}
+                    {formatDateEs(date)}{" "}
+                    {formatTimeEs(date)}
                   </Text>
                 </View>
 

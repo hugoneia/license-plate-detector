@@ -41,6 +41,11 @@ import {
   getParkingType,
 } from "@/constants/parking-types";
 import { groupLicensePlates } from "@/lib/grouping";
+import { formatCoords } from "@/lib/format";
+import {
+  autocompletePlateWithLeadingZeros,
+  normalizePlateCompact,
+} from "@/lib/license-plate";
 import {
   combineParkingOkHistoryEntries,
   filterEntriesByHistoryCommand,
@@ -91,24 +96,11 @@ let parkingOkPlatesCache = new Set<string>();
 function parkingOkPlateSet(entries: ParkingOkEntry[]): Set<string> {
   return new Set(
     entries.map((entry) =>
-      entry.licensePlate.trim().toUpperCase().replace(/\s+/g, "")
+      normalizePlateCompact(entry.licensePlate)
     )
   );
 }
 
-// Autocompleta con ceros a la izquierda la cifra de una matrícula
-// europea (XXXXYYY) mientras se escribe: "7M" -> "0007M".
-// Solo actúa cuando la cifra no empieza por "0" y ya aparece la
-// primera consonante; no toca comandos ("/...") ni ningún otro texto.
-const autocompletePlateWithLeadingZeros = (value: string): string => {
-  const match = /^([1-9]\d{0,2})([BCDFGHJKLMNPRSTVWXYZ]{1,3})$/.exec(
-    value
-  );
-  if (!match) {
-    return value;
-  }
-  return `${match[1].padStart(4, "0")}${match[2]}`;
-};
 
 export default function HistoryScreen() {
   const {
@@ -948,7 +940,7 @@ export default function HistoryScreen() {
 
     const normalizedPlates = new Set(
       updatedEntries.map((entry) =>
-        entry.licensePlate.trim().toUpperCase().replace(/\s+/g, "")
+        normalizePlateCompact(entry.licensePlate)
       )
     );
 
@@ -1279,7 +1271,7 @@ export default function HistoryScreen() {
 
         const normalizedPlates = new Set(
           updatedEntries.map((entry) =>
-            entry.licensePlate.trim().toUpperCase().replace(/\s+/g, "")
+            normalizePlateCompact(entry.licensePlate)
           )
         );
 
@@ -1527,7 +1519,7 @@ export default function HistoryScreen() {
 
               if (deletedEntry) {
                 const normalizePlateLocal = (plate: string) =>
-                  plate.trim().toUpperCase().replace(/\s+/g, "");
+                  normalizePlateCompact(plate);
 
                 const plateStillHasDetections = plates.some(
                   (entry) =>
@@ -1612,7 +1604,7 @@ export default function HistoryScreen() {
           style: "destructive",
           onPress: () => {
             const normalizeSelectedPlate = (plate: string) =>
-              plate.trim().toUpperCase().replace(/\s+/g, "");
+              normalizePlateCompact(plate);
 
             const selectedPlates =
               new Set(
@@ -1666,7 +1658,7 @@ export default function HistoryScreen() {
 
                   const deletedIds = new Set(idsToDelete);
                   const normalizePlate = (plate: string) =>
-                    plate.trim().toUpperCase().replace(/\s+/g, "");
+                    normalizePlateCompact(plate);
 
                   const platesToClean = Array.from(selectedPlates).filter(
                     (selectedPlate) =>
@@ -2196,7 +2188,7 @@ export default function HistoryScreen() {
                   Number.isFinite(item.location.latitude) &&
                   typeof item.location.longitude === "number" &&
                   Number.isFinite(item.location.longitude)
-                    ? `${item.location.latitude.toFixed(4)}, ${item.location.longitude.toFixed(4)}`
+                    ? formatCoords(item.location.latitude, item.location.longitude, 4)
                     : "NO GPS";
 
                 const parkingType =

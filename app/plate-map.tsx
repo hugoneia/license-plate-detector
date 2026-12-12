@@ -24,6 +24,11 @@ import { useFocusEffect } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useColors } from "@/hooks/use-colors";
+import { formatCoords } from "@/lib/format";
+import {
+  SPANISH_PLATE_REGEX,
+  normalizePlateCompact,
+} from "@/lib/license-plate";
 import { GPSEditorModal } from "@/components/gps-editor-modal";
 import { usePlateAnonymization } from "@/lib/plate-anonymization-context";
 import {
@@ -669,8 +674,6 @@ const MAP_HTML = `
 </html>
 `;
 
-const PLATE_REGEX =
-  /^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$/;
 
 export default function PlateMapScreen() {
   const { plates } = usePlates();
@@ -1026,7 +1029,7 @@ export default function PlateMapScreen() {
 
       setSearchPlate(uppercase);
       setIsValidPlate(
-        PLATE_REGEX.test(uppercase)
+        SPANISH_PLATE_REGEX.test(uppercase)
       );
 
       setFilteredSuggestions([]);
@@ -1461,7 +1464,7 @@ export default function PlateMapScreen() {
             parkingLocation: "parking_ok",
             isHome: homeLocations.some(
               (home) =>
-                home.licensePlate === entry.licensePlate.trim().toUpperCase().replace(/\s+/g, "") &&
+                home.licensePlate === normalizePlateCompact(entry.licensePlate) &&
                 home.parkingOkEntryId === entry.id
             ),
           })
@@ -1516,7 +1519,7 @@ export default function PlateMapScreen() {
     setSearchPlate(uppercase);
 
     setIsValidPlate(
-      PLATE_REGEX.test(uppercase)
+      SPANISH_PLATE_REGEX.test(uppercase)
     );
 
     updateSuggestions(uppercase);
@@ -2677,7 +2680,7 @@ export default function PlateMapScreen() {
                     >
                       {typeof detailModal.location === "object" &&
                       detailModal.location
-                        ? `${detailModal.location.latitude?.toFixed(4)}, ${detailModal.location.longitude?.toFixed(4)}`
+                        ? formatCoords(detailModal.location.latitude, detailModal.location.longitude, 4)
                         : "Sin coordenadas · Tocar para añadir"}
                     </Text>
                   </TouchableOpacity>
@@ -2690,7 +2693,7 @@ export default function PlateMapScreen() {
                   >
                     {typeof detailModal.location === "object" &&
                     detailModal.location
-                      ? `${detailModal.location.latitude?.toFixed(4)}, ${detailModal.location.longitude?.toFixed(4)}`
+                      ? formatCoords(detailModal.location.latitude, detailModal.location.longitude, 4)
                       : String(detailModal.location)}
                   </Text>
                 )}
