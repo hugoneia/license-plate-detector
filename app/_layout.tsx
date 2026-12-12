@@ -32,15 +32,10 @@ import {
   type PendingParkingOkShare,
 } from "@/lib/parking-ok-share-queue";
 import {
-  SafeAreaFrameContext,
-  SafeAreaInsetsContext,
   SafeAreaProvider,
   initialWindowMetrics,
 } from "react-native-safe-area-context";
-import type { EdgeInsets } from "react-native-safe-area-context";
 
-
-const DEFAULT_WEB_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 let rootLayoutInstanceCounter = 0;
 
@@ -69,8 +64,6 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
       routes: rootNavigationState?.routes?.map((route) => route.name) ?? null,
     });
   }, [pathname, rootNavigationState]);
-  const initialInsets = initialWindowMetrics?.insets ?? DEFAULT_WEB_INSETS;
-
   const { isLoading: platesLoading } = usePlates();
   const [appIsActive, setAppIsActive] = useState(
     AppState.currentState == null || AppState.currentState === "active"
@@ -94,7 +87,6 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
     return () => subscription.remove();
   }, []);
 
-  const [insets, setInsets] = useState<EdgeInsets>(initialInsets);
   const { isLocked, setIsLocked, lockEnabled, lockStatusReady } = useLock();
   const { alerts, removeAlert, addAlert } = useAlerts();
   const { dialog, closeDialog, showDialog } = useAppDialog();
@@ -350,7 +342,6 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
 
   return (
     <ThemeProvider>
-          <SafeAreaInsetsContext.Provider value={insets}>
               <GestureHandlerRootView style={{ flex: 1 }}>
                 <Stack screenOptions={{ headerShown: false }} />
                 <AlertsOverlay alerts={alerts} onRemoveAlert={removeAlert} />
@@ -372,7 +363,6 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
                   <AlertsModalLayer />
                 </Modal>
               </GestureHandlerRootView>
-            </SafeAreaInsetsContext.Provider>
     </ThemeProvider>
   );
 }

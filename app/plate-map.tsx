@@ -448,6 +448,25 @@ const MAP_HTML = `
         drawCurrentLocationMarker();
       };
 
+      // Renderer canvas solo para marcadores y zonas: con miles de
+      // circleMarker el SVG crea un nodo DOM por punto y el mapa se
+      // arrastra; en canvas es un solo lienzo. NO se usa
+      // preferCanvas global porque el halo GPS de arriba es un
+      // circleMarker SVG con animación CSS (transform/opacity sobre
+      // el path) y en canvas dejaría de pulsar. Los iconos de
+      // cluster son divIcon y no se ven afectados; conteos y
+      // fitBounds no dependen del renderer. tolerance mantiene
+      // pulsables los marcadores pequeños (radio 2 a zoom bajo).
+      const markerCanvasRenderer = L.canvas({
+        padding: 0.5,
+        tolerance: 8
+      });
+
+      const exclusionZonesCanvasRenderer = L.canvas({
+        pane: "exclusionZonesPane",
+        padding: 0.5
+      });
+
       // Grupo para zonas de exclusión
       const exclusionZonesLayer = L.featureGroup();
 
@@ -471,6 +490,7 @@ const MAP_HTML = `
             {
               radius: zone.radiusMeters,
               pane: "exclusionZonesPane",
+              renderer: exclusionZonesCanvasRenderer,
               color: '#ff0000',
               weight: 2,
               opacity: 0.5,
@@ -593,6 +613,7 @@ const MAP_HTML = `
               [lat, lng],
               {
                 radius: isHome ? markerRadius + 2 : markerRadius,
+                renderer: markerCanvasRenderer,
                 isHome: isHome,
                 fillColor: markerColor,
                 color: isHome ? (isMapDarkMode ? "#FFFFFF" : "#000000") : markerColor,

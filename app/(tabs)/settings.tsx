@@ -4,7 +4,6 @@ import { useState, useRef, useEffect } from "react";
 import { useCallback } from "react";
 import { useFocusEffect } from "expo-router";
 import Constants from "expo-constants";
-import * as FileSystem from "expo-file-system/legacy";
 import * as DocumentPicker from "expo-document-picker";
 import Papa from "papaparse";
 import { View, Text, TouchableOpacity, ScrollView, Modal, Pressable, Keyboard, Animated, Platform, Switch, TextInput } from "react-native";
