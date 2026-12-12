@@ -1,5 +1,5 @@
 import { BackHandler } from "react-native";
-import { useFocusEffect } from "@react-navigation/native";
+import { useFocusEffect } from "expo-router";
 import { useCallback } from "react";
 
 /**

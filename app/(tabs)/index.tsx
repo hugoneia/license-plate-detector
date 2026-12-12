@@ -4,7 +4,7 @@ import {
   saveCameraZoomPreference,
 } from "@/lib/preferences-storage";
 import { InteractionManager } from "react-native";
-import { useFocusEffect, useIsFocused } from "@react-navigation/native";
+import { useFocusEffect, useIsFocused } from "expo-router";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Camera, useCameraPermissions, CameraView } from "expo-camera";
 import {
