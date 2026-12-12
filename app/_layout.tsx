@@ -3,12 +3,22 @@ import "@/global.css";
 import { Stack, usePathname, useRootNavigationState } from "expo-router";
 import { ShareIntentProvider, useShareIntentContext } from "expo-share-intent";
 import { StatusBar } from "expo-status-bar";
+import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useState, useRef } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
-import { Platform, AppState, Modal, View } from "react-native";
+import {
+  ActivityIndicator,
+  Platform,
+  AppState,
+  Modal,
+  Text,
+  View,
+  useColorScheme,
+} from "react-native";
 import "@/lib/_core/nativewind-pressable";
 import { ThemeProvider } from "@/lib/theme-provider";
+import { SchemeColors } from "@/constants/theme";
 import { LockScreen } from "@/components/lock-screen";
 import { PlateDataProvider, usePlates } from "@/lib/plate-context";
 import { preloadParkingOkEntries } from "@/lib/parking-ok-storage";
@@ -38,6 +48,15 @@ import {
 
 
 let rootLayoutInstanceCounter = 0;
+
+// Retener el splash hasta saber si el arranque es rápido (lectura de
+// marcas) o lento (migraciones de la primera vez tras actualizar).
+// Sin esto, el splash se ocultaba solo al montar la raíz y, como
+// durante las migraciones no se pintaba nada, quedaba la pantalla
+// negra del fondo de ventana varios segundos.
+if (Platform.OS !== "web") {
+  SplashScreen.preventAutoHideAsync().catch(() => {});
+}
 
 
 export const unstable_settings = {
@@ -397,6 +416,39 @@ export default function RootLayout() {
     fatalError: null,
     quarantinedCount: 0,
   });
+  const colorScheme = useColorScheme() === "dark" ? "dark" : "light";
+  // Solo si el arranque tarda (migración de 8.751 registros la
+  // primera vez) se enseña "Cargando datos…"; en arranques normales
+  // las marcas se leen antes del umbral y se pasa del splash a la
+  // interfaz sin pantalla intermedia ni retraso añadido.
+  const [showStartupLoading, setShowStartupLoading] = useState(false);
+
+  useEffect(() => {
+    if (startupState !== "pending") {
+      return;
+    }
+    const timer = setTimeout(() => setShowStartupLoading(true), 600);
+    return () => clearTimeout(timer);
+  }, [startupState]);
+
+  // Ocultar el splash cuando ya hay algo pintado debajo: la pantalla
+  // de carga si el arranque es lento, o la interfaz si ya terminó.
+  // Doble rAF para que esa primera pintura llegue a pantalla antes
+  // de retirar el splash (nunca un hueco negro entre ambos).
+  useEffect(() => {
+    if (Platform.OS === "web") {
+      return;
+    }
+    if (startupState !== "done" && !showStartupLoading) {
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        SplashScreen.hideAsync().catch(() => {});
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [startupState, showStartupLoading]);
 
   useEffect(() => {
     let cancelled = false;
@@ -488,7 +540,36 @@ export default function RootLayout() {
   }, [instanceId]);
 
   if (startupState === "pending") {
-    return null;
+    // Fondo del tema desde el primer fotograma (nunca negro pelado,
+    // aunque el splash ya se hubiera retirado) y, si la migración
+    // tarda, spinner + texto para que se entienda que está cargando.
+    // La migración es asíncrona (inserciones await una a una), así
+    // que el spinner nativo gira sin bloquearla ni esperarla.
+    return (
+      <ThemeProvider>
+        <View className="flex-1 items-center justify-center bg-background px-8">
+          {showStartupLoading ? (
+            <>
+              <ActivityIndicator
+                size="large"
+                color={SchemeColors[colorScheme].primary}
+              />
+              <Text
+                accessibilityLiveRegion="polite"
+                className="mt-5 text-center text-lg font-semibold text-foreground"
+              >
+                Cargando datos…
+              </Text>
+              <Text className="mt-2 text-center text-sm text-muted">
+                Preparando tus registros. La primera vez tras actualizar
+                puede tardar unos segundos.
+              </Text>
+            </>
+          ) : null}
+          <StatusBar style="auto" />
+        </View>
+      </ThemeProvider>
+    );
   }
 
   return (
