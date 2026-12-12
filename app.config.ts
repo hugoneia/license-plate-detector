@@ -80,6 +80,9 @@ const config: ExpoConfig = {
     // AsyncStorage_db_size_in_MB=50 en gradle.properties (techo de la
     // BD de AsyncStorage; ver plugins/with-async-storage-size.js).
     "./plugins/with-async-storage-size",
+    // SQLite (Fase 2): capa de datos principal tras la migración
+    // desde AsyncStorage. Sin opciones FTS/SQLCipher.
+    "expo-sqlite",
     "./plugins/with-safe-share-intent",
     [
       "expo-share-intent",
