@@ -26,7 +26,7 @@ const env = {
 const config: ExpoConfig = {
   name: env.appName,
   slug: env.appSlug,
-  version: "2.2.8",
+  version: "2.2.9",
   orientation: "portrait",
   icon: "./assets/images/icon.png",
   scheme: env.scheme,
@@ -46,7 +46,7 @@ const config: ExpoConfig = {
       monochromeImage: "./assets/images/android-icon-monochrome.png",
     },
     predictiveBackGestureEnabled: false,
-    versionCode: 20208,
+    versionCode: 20209,
     package: env.androidPackage,
     // Sin notificaciones ni almacenamiento legacy: los CSV entran por
     // selector de documentos / intent compartido y salen por el
