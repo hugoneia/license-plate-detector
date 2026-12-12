@@ -187,8 +187,21 @@ export function usePushWhenReady() {
         const container = containerRef.current;
         if (container?.current) {
           try {
-            currentRouteName =
-              container.current.getCurrentRoute()?.name ?? null;
+            // En un clon limpio (Codemagic), sin las rutas tipadas
+            // generadas localmente, getCurrentRoute() de expo-router 57
+            // se estrecha a never y acceder a .name no compila
+            // (TS2339). Se lee como unknown y se valida en runtime:
+            // mismo comportamiento, sin depender del tipo generado.
+            const currentRoute: unknown =
+              container.current.getCurrentRoute();
+            if (
+              currentRoute !== null &&
+              typeof currentRoute === "object" &&
+              "name" in currentRoute
+            ) {
+              const name = (currentRoute as { name: unknown }).name;
+              currentRouteName = typeof name === "string" ? name : null;
+            }
           } catch {
             // Contenedor no listo: se usa solo el pathname suscrito.
           }
