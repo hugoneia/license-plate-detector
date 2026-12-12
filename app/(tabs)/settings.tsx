@@ -39,6 +39,10 @@ import {
 } from "@/lib/csv-serializers";
 import { shareCsvFile } from "@/lib/share-csv";
 import {
+  isCsvLimitOrTimeoutError,
+  readCsvTextWithLimit,
+} from "@/lib/csv-size-limit";
+import {
   loadExclusionZonesConfig,
   saveExclusionZonesConfig,
 } from "@/lib/exclusion-zone-storage";
@@ -582,7 +586,7 @@ export default function SettingsScreen() {
       }
 
       const file = result.assets[0];
-      const csvText = await FileSystem.readAsStringAsync(file.uri);
+      const csvText = await readCsvTextWithLimit(file.uri, file.size);
 
       // Parsear CSV
       Papa.parse(csvText, {
@@ -670,7 +674,12 @@ export default function SettingsScreen() {
       });
     } catch (error) {
       console.error("Error importing zones:", error);
-      addAlert("Error al importar zonas", "error");
+      addAlert(
+        isCsvLimitOrTimeoutError(error)
+          ? error.message
+          : "Error al importar zonas",
+        "error"
+      );
     }
   }
 
@@ -890,7 +899,7 @@ export default function SettingsScreen() {
         return;
       }
 
-      const csvText = await FileSystem.readAsStringAsync(file.uri);
+      const csvText = await readCsvTextWithLimit(file.uri, file.size);
 
       const parkingEntries = await loadParkingOkEntries();
       const validation = validateHomeLocationsCsv(csvText, parkingEntries);
@@ -988,8 +997,10 @@ export default function SettingsScreen() {
 
       const fileUri = result.assets[0].uri;
 
-      const content =
-        await FileSystem.readAsStringAsync(fileUri);
+      const content = await readCsvTextWithLimit(
+        fileUri,
+        result.assets[0].size
+      );
 
       const validatedEntries =
         await validateAndParseCSV(content);
@@ -1010,7 +1021,9 @@ export default function SettingsScreen() {
       );
 
       setErrorMessage(
-        "Error al seleccionar el archivo"
+        isCsvLimitOrTimeoutError(error)
+          ? error.message
+          : "Error al seleccionar el archivo"
       );
       setErrorModalVisible(true);
     } finally {

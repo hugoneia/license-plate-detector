@@ -204,7 +204,13 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
         queuedShareRef.current = null;
         resetShareIntent();
         console.error("[LPD][CSV-QUEUE] No se pudo guardar el CSV temporal", error);
-        addAlert("No se pudo preparar el CSV compartido", "error");
+        addAlert(
+          error instanceof Error &&
+            error.message.startsWith("El archivo CSV es demasiado grande")
+            ? error.message
+            : "No se pudo preparar el CSV compartido",
+          "error"
+        );
       }
     })();
   }, [isReady, hasShareIntent, shareIntent.files, resetShareIntent, addAlert]);

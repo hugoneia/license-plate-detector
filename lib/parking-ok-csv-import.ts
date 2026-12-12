@@ -1,5 +1,4 @@
 import * as DocumentPicker from "expo-document-picker";
-import * as FileSystem from "expo-file-system/legacy";
 
 import { validateParkingOkCsv } from "@/lib/csv-import-validator";
 import {
@@ -9,6 +8,10 @@ import {
 import { loadHomeLocations } from "@/lib/home-location-storage";
 import { planParkingOkImport } from "@/lib/parking-ok-import";
 import { hasCsvExtension } from "./csv-serializers";
+import {
+  isCsvLimitOrTimeoutError,
+  readCsvTextWithLimit,
+} from "./csv-size-limit";
 
 let parkingOkImportInProgress = false;
 
@@ -40,6 +43,7 @@ export async function importParkingOkCSV(
     try {
       let fileUri: string;
       let fileName: string;
+      let fileSize: number | undefined;
 
       if (sharedFile) {
         fileUri = sharedFile.uri;
@@ -60,6 +64,7 @@ export async function importParkingOkCSV(
         const file = result.assets[0];
         fileUri = file.uri;
         fileName = file.name || "";
+        fileSize = file.size;
       }
 
       if (!hasCsvExtension(fileName)) {
@@ -70,7 +75,7 @@ export async function importParkingOkCSV(
         return false;
       }
 
-      const csvText = await FileSystem.readAsStringAsync(fileUri);
+      const csvText = await readCsvTextWithLimit(fileUri, fileSize);
 
       const validation = validateParkingOkCsv(csvText);
       if (!validation.ok) {
@@ -125,7 +130,12 @@ export async function importParkingOkCSV(
       return true;
     } catch (error) {
       console.error("Error al importar Parking OK:", error);
-      addAlert("Error al importar Parking OK", "error");
+      addAlert(
+        isCsvLimitOrTimeoutError(error)
+          ? error.message
+          : "Error al importar Parking OK",
+        "error"
+      );
       return false;
     } finally {
       parkingOkImportInProgress = false;

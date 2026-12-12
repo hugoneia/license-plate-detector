@@ -1,5 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as FileSystem from "expo-file-system/legacy";
+import {
+  assertCsvSizeWithinLimit,
+  isCsvLimitOrTimeoutError,
+  readCsvTextWithLimit,
+} from "./csv-size-limit";
 
 const PARKING_OK_SHARE_QUEUE_KEY = "parking_ok_shared_csv_queue";
 
@@ -89,12 +94,28 @@ export async function enqueueParkingOkShare(file: {
     // copyAsync conserva mejor el acceso concedido por Android al proveedor
     // de documentos que una lectura posterior de la URI content://.
     await FileSystem.copyAsync({ from: file.uri, to: localUri });
+    // Un CSV compartido enorme no se queda ocupando la caché ni
+    // llega a la importación: se descarta con mensaje claro.
+    const info = await FileSystem.getInfoAsync(localUri);
+    if (info.exists && typeof info.size === "number") {
+      try {
+        assertCsvSizeWithinLimit(info.size);
+      } catch (sizeError) {
+        await FileSystem.deleteAsync(localUri, { idempotent: true }).catch(
+          () => {}
+        );
+        throw sizeError;
+      }
+    }
   } catch (copyError) {
+    if (isCsvLimitOrTimeoutError(copyError)) {
+      throw copyError;
+    }
     console.warn(
       "No se pudo copiar directamente el URI compartido; se intenta leerlo:",
       copyError
     );
-    const csvText = await FileSystem.readAsStringAsync(file.uri);
+    const csvText = await readCsvTextWithLimit(file.uri);
     await FileSystem.writeAsStringAsync(localUri, csvText);
   }
 
