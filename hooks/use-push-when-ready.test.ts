@@ -4,9 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 // puras de decisión basta con sustituir esos módulos por stubs: el hook
 // en sí (timers, contador, InteractionManager) se verifica en el APK.
 vi.mock("expo-router", () => ({
-  useNavigationContainerRef: () => ({ current: null }),
+  useNavigationContainerRef: () => ({ current: null, isReady: () => false }),
+  usePathname: () => "/history",
   useRouter: () => ({ push: () => {} }),
-  useRootNavigationState: () => undefined,
 }));
 
 vi.mock("react-native", () => ({
@@ -14,99 +14,127 @@ vi.mock("react-native", () => ({
 }));
 
 import {
-  hasExpectedRoute,
-  isNavigationReady,
+  decideNextAction,
+  getExpectedRoute,
+  isFocusedOnExpectedRoute,
 } from "@/hooks/use-push-when-ready";
 
-const LIVE_WITH_MAP = {
-  key: "root-1",
-  routes: [
-    {
-      name: "__root",
-      state: {
-        key: "stack-1",
-        routes: [{ name: "(tabs)" }, { name: "plate-map" }],
-      },
-    },
-  ],
-};
+const MAP = { routeName: "plate-map", pathname: "/plate-map" };
+const ON_HISTORY = { currentRouteName: "history", pathname: "/history" };
+const ON_MAP = { currentRouteName: "plate-map", pathname: "/plate-map" };
 
-const SUBSCRIBED_WITHOUT_MAP = {
-  key: "root-1",
-  routes: [
-    {
-      name: "__root",
-      state: {
-        key: "stack-1",
-        routes: [{ name: "(tabs)" }],
-      },
-    },
-  ],
-};
-
-const SUBSCRIBED_WITH_MAP = {
-  key: "root-1",
-  routes: [
-    {
-      name: "__root",
-      state: {
-        key: "stack-1",
-        routes: [{ name: "(tabs)" }, { name: "plate-map" }],
-      },
-    },
-  ],
-};
-
-describe("isNavigationReady", () => {
-  it("está listo si la lectura en vivo tiene clave", () => {
-    expect(isNavigationReady({ key: "root-1" }, undefined)).toBe(true);
+describe("getExpectedRoute", () => {
+  it("deriva nombre y pathname de un href string", () => {
+    expect(getExpectedRoute("/plate-map")).toEqual(MAP);
   });
 
-  it("está listo si solo la lectura suscrita tiene clave (contenedor aún no montado tras un intent)", () => {
-    expect(isNavigationReady(undefined, { key: "root-1" })).toBe(true);
-    expect(isNavigationReady({ routes: [] }, { key: "root-1" })).toBe(true);
+  it("deriva nombre y pathname de un href objeto con params", () => {
+    expect(
+      getExpectedRoute({ pathname: "/plate-map", params: { plate: "1" } }),
+    ).toEqual(MAP);
   });
 
-  it("no está listo si ninguna lectura tiene clave", () => {
-    expect(isNavigationReady(undefined, undefined)).toBe(false);
-    expect(isNavigationReady({ routes: [] }, { routes: [] })).toBe(false);
+  it("quita grupos y query del pathname esperado", () => {
+    expect(getExpectedRoute("/(tabs)/settings")).toEqual({
+      routeName: "settings",
+      pathname: "/settings",
+    });
+    expect(getExpectedRoute("/plate-map?plate=1")).toEqual(MAP);
+  });
+
+  it("devuelve null si no hay segmento de ruta", () => {
+    expect(getExpectedRoute("/")).toBeNull();
   });
 });
 
-describe("hasExpectedRoute", () => {
-  it("ve la ruta anidada en la lectura en vivo aunque la suscrita no la tenga", () => {
+describe("isFocusedOnExpectedRoute", () => {
+  it("ve la ruta enfocada por nombre en vivo o por pathname suscrito", () => {
+    expect(isFocusedOnExpectedRoute(ON_MAP, MAP)).toBe(true);
     expect(
-      hasExpectedRoute(LIVE_WITH_MAP, SUBSCRIBED_WITHOUT_MAP, "plate-map"),
-    ).toBe(true);
-  });
-
-  it("ve la ruta en la lectura suscrita aunque la en vivo no la tenga o no exista", () => {
-    expect(
-      hasExpectedRoute(
-        SUBSCRIBED_WITHOUT_MAP,
-        SUBSCRIBED_WITH_MAP,
-        "plate-map",
+      isFocusedOnExpectedRoute(
+        { currentRouteName: null, pathname: "/plate-map" },
+        MAP,
       ),
     ).toBe(true);
-    expect(hasExpectedRoute(undefined, SUBSCRIBED_WITH_MAP, "plate-map")).toBe(
-      true,
-    );
+    expect(
+      isFocusedOnExpectedRoute(
+        { currentRouteName: "plate-map", pathname: "/history" },
+        MAP,
+      ),
+    ).toBe(true);
   });
 
-  it("solo concluye que falta la ruta cuando las dos lecturas coinciden", () => {
+  it("no da por abierta la ruta si la enfocada es otra (aunque plate-map siga en el stack o en una foto obsoleta)", () => {
+    expect(isFocusedOnExpectedRoute(ON_HISTORY, MAP)).toBe(false);
     expect(
-      hasExpectedRoute(
-        SUBSCRIBED_WITHOUT_MAP,
-        SUBSCRIBED_WITHOUT_MAP,
-        "plate-map",
+      isFocusedOnExpectedRoute(
+        { currentRouteName: null, pathname: null },
+        MAP,
       ),
     ).toBe(false);
-    expect(hasExpectedRoute(undefined, undefined, "plate-map")).toBe(false);
+  });
+});
+
+describe("decideNextAction", () => {
+  const base = {
+    expected: MAP,
+    startPathname: "/history",
+    containerReady: true,
+    pushes: 0,
+    ticks: 1,
+  };
+
+  it("empuja si el contenedor está listo y la ruta no está enfocada", () => {
+    expect(decideNextAction({ ...base, reading: ON_HISTORY })).toBe("push");
   });
 
-  it("no confunde la ruta con otra de nombre distinto", () => {
+  it("espera sin empujar si el contenedor no está listo (la cola descartaría el push)", () => {
     expect(
-      hasExpectedRoute(LIVE_WITH_MAP, SUBSCRIBED_WITH_MAP, "settings"),
-    ).toBe(false);
+      decideNextAction({
+        ...base,
+        reading: ON_HISTORY,
+        containerReady: false,
+      }),
+    ).toBe("wait");
+  });
+
+  it("para en cuanto la ruta está enfocada: sin doble push", () => {
+    expect(
+      decideNextAction({ ...base, reading: ON_MAP, pushes: 1 }),
+    ).toBe("done");
+  });
+
+  it("reintenta si el push fue descartado y sigue en la ruta de partida", () => {
+    expect(
+      decideNextAction({ ...base, reading: ON_HISTORY, pushes: 1, ticks: 2 }),
+    ).toBe("push");
+    expect(
+      decideNextAction({ ...base, reading: ON_HISTORY, pushes: 3, ticks: 4 }),
+    ).toBe("push");
+  });
+
+  it("abandona tras agotar los pushes o los ticks", () => {
+    expect(
+      decideNextAction({ ...base, reading: ON_HISTORY, pushes: 4, ticks: 5 }),
+    ).toBe("give-up");
+    expect(
+      decideNextAction({
+        ...base,
+        reading: ON_HISTORY,
+        containerReady: false,
+        ticks: 10,
+      }),
+    ).toBe("give-up");
+  });
+
+  it("abandona si el usuario navegó a otra ruta distinta", () => {
+    expect(
+      decideNextAction({
+        ...base,
+        reading: { currentRouteName: "stats", pathname: "/stats" },
+        pushes: 1,
+        ticks: 2,
+      }),
+    ).toBe("abort");
   });
 });
