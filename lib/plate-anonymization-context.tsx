@@ -87,8 +87,14 @@ export function PlateAnonymizationProvider({
     [enabled, isReady, setEnabled, anonymizePlate]
   );
 
-  if (!isReady) return null;
-
+  // NO devolver null mientras carga: este proveedor envuelve el Stack
+  // raíz y expo-router exige que el navegador se monte en el primer
+  // render; si no, cualquier navegación que llegue durante la carga
+  // (intent en frío/caliente, recreación de la actividad al volver
+  // atrás) lanza "Attempted to navigate before mounting the Root
+  // Layout" y cierra la app. Hasta que isReady sea true, anonymizePlate
+  // es la identidad y el layout raíz tapa la interfaz con un overlay
+  // opaco, así que no se ven matrículas sin anonimizar.
   return (
     <PlateAnonymizationContext.Provider value={value}>
       {children}

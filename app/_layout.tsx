@@ -29,7 +29,10 @@ import {
   consumeQuarantineNotice,
   ensureStorageReady,
 } from "@/lib/sqlite-db";
-import { PlateAnonymizationProvider } from "@/lib/plate-anonymization-context";
+import {
+  PlateAnonymizationProvider,
+  usePlateAnonymization,
+} from "@/lib/plate-anonymization-context";
 import { LockProvider, useLock } from "@/lib/lock-context";
 import { AlertsProvider, useAlerts } from "@/hooks/use-alerts";
 import { AppDialogProvider, useAppDialog } from "@/hooks/use-app-dialog";
@@ -70,7 +73,20 @@ export type StartupWarnings = {
   quarantinedCount: number;
 };
 
-function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWarnings }) {
+function RootNavigatorContent({
+  startupWarnings,
+  startupReady,
+  showStartupLoading,
+}: {
+  startupWarnings: StartupWarnings;
+  // false mientras corren las migraciones de arranque. El Stack se
+  // monta igualmente desde el primer render (ver RootLayout) y este
+  // flag solo tapa la interfaz y retrasa el diálogo de CSV.
+  startupReady: boolean;
+  // true si el arranque tarda >600 ms: el overlay enseña entonces
+  // "Cargando datos…" con spinner (ver RootLayout).
+  showStartupLoading: boolean;
+}) {
   const pathname = usePathname();
   const rootNavigationState = useRootNavigationState();
 
@@ -91,6 +107,20 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
   useEffect(() => {
     if (__DEV__) console.log("[LPD][CSV-DIAG] Ruta activa", pathname);
   }, [pathname]);
+
+  // Log discriminante para logcat release: confirma que el navegador
+  // raíz llegó a tener clave y con qué ruta. Si el crash de
+  // navegación al montar volviera, la ausencia de esta línea tras
+  // "RootLayout montado" señalaría que Router intentó navegar antes.
+  const rootReadyLoggedRef = useRef(false);
+  useEffect(() => {
+    if (rootReadyLoggedRef.current || !rootNavigationState?.key) return;
+    rootReadyLoggedRef.current = true;
+    console.log("[LPD][NAV-DIAG] Navegador raíz listo", {
+      pathname,
+      routes: rootNavigationState.routes?.map((route) => route.name) ?? null,
+    });
+  }, [pathname, rootNavigationState]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
@@ -241,6 +271,7 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
     if (
       !pendingParkingShare ||
       shownShareRef.current === pendingParkingShare.uri ||
+      !startupReady ||
       !lockStatusReady ||
       isLocked ||
       platesLoading ||
@@ -329,7 +360,7 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
         },
       ],
     });
-  }, [pendingParkingShare, lockStatusReady, isLocked, platesLoading, appIsActive, showDialog, addAlert]);
+  }, [pendingParkingShare, startupReady, lockStatusReady, isLocked, platesLoading, appIsActive, showDialog, addAlert]);
 
 
   useEffect(() => {
@@ -348,16 +379,32 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
     };
   }, [lockEnabled, setIsLocked]);
 
-  // No pintar el contenido hasta saber si hay bloqueo PIN: antes
-  // las pestañas se montaban (y se veían un instante) mientras
-  // SecureStore respondía, también con el bloqueo activado.
-  if (!lockStatusReady) {
-    return (
-      <ThemeProvider>
-        <View className="flex-1 bg-background" />
-      </ThemeProvider>
-    );
-  }
+  const { isReady: anonymizationReady } = usePlateAnonymization();
+  const colorScheme = useColorScheme() === "dark" ? "dark" : "light";
+
+  // No pintar el contenido hasta saber si hay bloqueo PIN, hasta que
+  // terminen las migraciones y hasta saber si las matrículas van
+  // anonimizadas: antes se devolvía una vista sin Stack (y el layout
+  // raíz devolvía la pantalla de carga sin Stack durante las
+  // migraciones), así que el navegador no existía en el primer
+  // render y cualquier navegación que llegara en esa ventana (intent
+  // en frío/caliente, recreación de la actividad al volver atrás
+  // desde OCR) lanzaba "Attempted to navigate before mounting the
+  // Root Layout" y cerraba la app. Ahora el Stack se monta siempre y
+  // un overlay opaco tapa la interfaz (pestañas incluidas) hasta que
+  // todo está listo; el overlay también bloquea los toques mientras
+  // tanto y, si el arranque tarda, enseña la pantalla de carga.
+  const showStartupOverlay =
+    !startupReady || !lockStatusReady || !anonymizationReady;
+
+  useEffect(() => {
+    console.log("[LPD][NAV-DIAG] Overlay de arranque", {
+      visible: showStartupOverlay,
+      startupReady,
+      lockStatusReady,
+      anonymizationReady,
+    });
+  }, [showStartupOverlay, startupReady, lockStatusReady, anonymizationReady]);
 
   return (
     <ThemeProvider>
@@ -366,6 +413,38 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
                 <AlertsOverlay alerts={alerts} onRemoveAlert={removeAlert} />
                 <AppDialogOverlay dialog={dialog} onClose={closeDialog} />
                 <StatusBar style="auto" />
+                {showStartupOverlay ? (
+                  <View
+                    className="items-center justify-center bg-background px-8"
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      right: 0,
+                      bottom: 0,
+                      left: 0,
+                      elevation: 0,
+                    }}
+                  >
+                    {!startupReady && showStartupLoading ? (
+                      <>
+                        <ActivityIndicator
+                          size="large"
+                          color={SchemeColors[colorScheme].primary}
+                        />
+                        <Text
+                          accessibilityLiveRegion="polite"
+                          className="mt-5 text-center text-lg font-semibold text-foreground"
+                        >
+                          Cargando datos…
+                        </Text>
+                        <Text className="mt-2 text-center text-sm text-muted">
+                          Preparando tus registros. La primera vez tras
+                          actualizar puede tardar unos segundos.
+                        </Text>
+                      </>
+                    ) : null}
+                  </View>
+                ) : null}
 
                 {/* Modal de Bloqueo Global a Pantalla Completa */}
                 <Modal
@@ -416,7 +495,6 @@ export default function RootLayout() {
     fatalError: null,
     quarantinedCount: 0,
   });
-  const colorScheme = useColorScheme() === "dark" ? "dark" : "light";
   // Solo si el arranque tarda (migración de 8.751 registros la
   // primera vez) se enseña "Cargando datos…"; en arranques normales
   // las marcas se leen antes del umbral y se pasa del splash a la
@@ -527,60 +605,48 @@ export default function RootLayout() {
     });
   }, [startupState]);
 
+  // Sin __DEV__: en logcat release, dos "RootLayout montado" sin
+  // desmontaje intermedio delatarían dos actividades apiladas
+  // ("dos copias"), y un montado sin "Navegador raíz listo"
+  // posterior señalaría navegación antes de montar el Stack.
   useEffect(() => {
-    if (__DEV__) {
-      console.log("[LPD][NAV-DIAG] RootLayout montado", { instanceId });
-    }
+    console.log("[LPD][NAV-DIAG] RootLayout montado", { instanceId });
 
     return () => {
-      if (__DEV__) {
-        console.log("[LPD][NAV-DIAG] RootLayout desmontado", { instanceId });
-      }
+      console.log("[LPD][NAV-DIAG] RootLayout desmontado", { instanceId });
     };
   }, [instanceId]);
 
-  if (startupState === "pending") {
-    // Fondo del tema desde el primer fotograma (nunca negro pelado,
-    // aunque el splash ya se hubiera retirado) y, si la migración
-    // tarda, spinner + texto para que se entienda que está cargando.
-    // La migración es asíncrona (inserciones await una a una), así
-    // que el spinner nativo gira sin bloquearla ni esperarla.
-    return (
-      <ThemeProvider>
-        <View className="flex-1 items-center justify-center bg-background px-8">
-          {showStartupLoading ? (
-            <>
-              <ActivityIndicator
-                size="large"
-                color={SchemeColors[colorScheme].primary}
-              />
-              <Text
-                accessibilityLiveRegion="polite"
-                className="mt-5 text-center text-lg font-semibold text-foreground"
-              >
-                Cargando datos…
-              </Text>
-              <Text className="mt-2 text-center text-sm text-muted">
-                Preparando tus registros. La primera vez tras actualizar
-                puede tardar unos segundos.
-              </Text>
-            </>
-          ) : null}
-          <StatusBar style="auto" />
-        </View>
-      </ThemeProvider>
-    );
-  }
+  // NO devolver una vista sin Stack mientras startupState sea
+  // "pending": expo-router exige que el Root Layout renderice un
+  // navegador (Stack/Slot) en el primer render. Devolver solo la
+  // pantalla de carga dejaba la app sin navegador durante las
+  // migraciones y cualquier navegación en esa ventana (intent
+  // compartido en frío, deep-link, recreación de la actividad al
+  // volver atrás) cerraba la app con "Attempted to navigate before
+  // mounting the Root Layout". Las migraciones siguen corriendo en
+  // el efecto de arriba y el splash sigue retenido hasta que hay
+  // algo pintado debajo (overlay de carga si tarda >600 ms, o la
+  // interfaz si ya terminó); lo que cambia es que los proveedores y
+  // el Stack se montan ya, la carga de matrículas se difiere con
+  // enabled y RootNavigatorContent tapa la interfaz con el overlay
+  // opaco (con "Cargando datos…" si showStartupLoading) hasta que
+  // startupState sea "done". La migración es asíncrona (inserciones
+  // await una a una), así que el spinner gira sin bloquearla.
 
   return (
     <ShareIntentProvider options={{ resetOnBackground: false }}>
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <LockProvider>
-        <PlateDataProvider>
+        <PlateDataProvider enabled={startupState === "done"}>
           <PlateAnonymizationProvider>
             <AlertsProvider>
               <AppDialogProvider>
-                <RootNavigatorContent startupWarnings={startupWarnings} />
+                <RootNavigatorContent
+                  startupWarnings={startupWarnings}
+                  startupReady={startupState === "done"}
+                  showStartupLoading={showStartupLoading}
+                />
               </AppDialogProvider>
             </AlertsProvider>
           </PlateAnonymizationProvider>

@@ -54,21 +54,20 @@ export async function redirectSystemPath({
   path: string;
   initial: boolean;
 }) {
-  if (__DEV__) {
-    // Sin la URL completa: puede llevar datos del intent compartido.
-    console.log("[LPD][NAV-DIAG] redirectSystemPath entrada", {
-      initial,
-    });
-  }
+  // Sin la URL completa: puede llevar datos del intent compartido.
+  // Log sin __DEV__ a propósito: debe verse en logcat de la APK
+  // release para discriminar qué URL procesó Router si vuelve el
+  // crash de navegación al montar.
+  console.log("[LPD][NAV-DIAG] redirectSystemPath entrada", {
+    initial,
+  });
   try {
     const traceResult = (reason: string, result: string) => {
-      if (__DEV__) {
-        console.log("[LPD][NAV-DIAG] redirectSystemPath resultado", {
-          reason,
-          result,
-          initial,
-        });
-      }
+      console.log("[LPD][NAV-DIAG] redirectSystemPath resultado", {
+        reason,
+        result,
+        initial,
+      });
       return result;
     };
     const isGenericRootUri = /^licenseplatedetector:\/\/?\/?$/i.test(path);
@@ -97,7 +96,13 @@ export async function redirectSystemPath({
 
       // La extensión iOS está deshabilitada actualmente, pero conservamos
       // este caso para no romper el flujo si se habilita en el futuro.
-      return traceResult("share-extension", initial ? "/(tabs)" : "");
+      // Nunca se devuelve una ruta: en frío el anchor (tabs) ya cae en
+      // la pestaña inicial, y devolver "/(tabs)" obligaba a Router a
+      // navegar justo cuando la actividad se está recreando (p. ej. al
+      // volver atrás desde la otra app), que es el crash "Attempted to
+      // navigate before mounting the Root Layout". El CSV lo consume
+      // ShareIntentProvider, no esta ruta.
+      return traceResult("share-extension", "");
     }
 
     if (isGenericRootUri) {

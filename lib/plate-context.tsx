@@ -62,7 +62,19 @@ export async function clearLegacyPlatesBackup(): Promise<void> {
 // datos (lib/storage-mutex.ts), compartido con Parking OK y
 // domicilios: ya no hay una cola local por módulo.
 
-export function PlateDataProvider({ children }: { children: ReactNode }) {
+export function PlateDataProvider({
+  children,
+  enabled = true,
+}: {
+  children: ReactNode;
+  // El layout raíz monta los proveedores (y el Stack) desde el primer
+  // render, pero la carga de matrículas debe esperar a que terminen
+  // las migraciones de arranque (ids opacos antes que SQLite y
+  // registro de recuperación LOPD antes que ensureStorageReady).
+  // Mientras enabled sea false no se lee almacenamiento y isLoading
+  // permanece true, que es lo que ya espera el diálogo de CSV.
+  enabled?: boolean;
+}) {
   const [plates, setPlates] = useState<LicensePlateEntry[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [cachedMasterPass, setCachedMasterPass] = useState<string | null>(null);
@@ -109,6 +121,12 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
   };
 
   const refreshPlates = async () => {
+    if (!enabled) {
+      console.log(
+        "[LPD][NAV-DIAG] refreshPlates diferido: migraciones de arranque aún en curso"
+      );
+      return;
+    }
     try {
       setIsLoading(true);
       const { plainEntries } = await loadPlainEntriesFromStorage();
@@ -122,6 +140,7 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
+    if (!enabled) return;
     refreshPlates();
     // Limpieza única del backup oculto heredado (ver política arriba).
     // Si falla, se reintenta en el siguiente arranque y también al
@@ -129,7 +148,10 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
     void clearLegacyPlatesBackup().catch((error) => {
       console.error("No se pudo eliminar el backup heredado:", error);
     });
-  }, []);
+    // refreshPlates se recrea en cada render; solo debe dispararse
+    // cuando enabled pasa a true.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled]);
 
   const getDecryptedPlate = (plateOrEncrypted: string): string => {
     if (!isPlateEncrypted(plateOrEncrypted)) return plateOrEncrypted;
