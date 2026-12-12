@@ -926,12 +926,14 @@ export default function SettingsScreen() {
         addAlert("La función de compartir no está disponible en este dispositivo", "info");
         return;
       }
-      // Solo se avisa de los omitidos; el éxito de compartir no se
-      // puede confirmar si el usuario cancela el selector.
+      // Solo se avisa de los omitidos, sin anunciar éxito: Android
+      // no informa si el usuario canceló el selector de compartir,
+      // así que decir "Exportados X domicilios" tras cancelar era
+      // un éxito falso (igual que en el resto de exportaciones).
       void shared;
-      if (shared !== "cancelled" && omitted > 0) {
+      if (omitted > 0) {
         addAlert(
-          `Exportados ${rows.length} domicilio${rows.length === 1 ? "" : "s"}. Se omitieron ${omitted} sin coordenadas GPS válidas`,
+          `Se omitieron ${omitted} domicilio${omitted === 1 ? "" : "s"} sin coordenadas GPS válidas`,
           "info"
         );
       }

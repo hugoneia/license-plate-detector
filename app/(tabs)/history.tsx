@@ -89,6 +89,11 @@ import {
   type ParkingOkEntry,
 } from "@/lib/parking-ok-storage";
 import {
+  buildParkingOkEntryFromDetection,
+  manualParkingOkPromotion,
+  parkingOkEntryWasSaved,
+} from "@/lib/parking-ok-promotion";
+import {
   loadHomeLocations,
   saveHomeLocations,
   type HomeLocation,
@@ -1093,75 +1098,74 @@ export default function HistoryScreen() {
     setEditingParkingLocation(null);
   }
 
+  // Mueve una detección normal al almacén Parking OK: alta en el
+  // almacén, verificación de que quedó guardada y solo entonces
+  // borrado de la detección normal. Es la única vía manual de
+  // establecer Parking OK, compartida por el editor de tipo y por
+  // "Editar Matrícula" (antes esta última solo ponía el tipo en la
+  // detección normal y el registro no entraba en el almacén: salía
+  // en /OK! por la fusión de fuentes, pero no se exportaba, no
+  // marcaba verde y no se podía editar ni borrar desde /OK!).
+  // Si el alta o la verificación fallan, no se borra nada; si
+  // falla el borrado tras el alta, ambas copias coexisten y /OK!
+  // las fusiona por matrícula+fecha, así que reintentar es seguro.
+  async function promoteDetectionToParkingOk(
+    originalEntry: LicensePlateEntry,
+    licensePlate: string = originalEntry.licensePlate
+  ): Promise<void> {
+    const newParkingOkEntry = buildParkingOkEntryFromDetection(
+      originalEntry,
+      createOpaqueId(),
+      licensePlate
+    );
+
+    await addParkingOkEntries([newParkingOkEntry]);
+
+    const verifiedEntries = await loadParkingOkEntries();
+
+    if (!parkingOkEntryWasSaved(verifiedEntries, newParkingOkEntry)) {
+      throw new Error(
+        "No se pudo verificar el guardado de PARKING OK."
+      );
+    }
+
+    await deletePlate(originalEntry.id);
+
+    const normalizedPlates = parkingOkPlateSet(verifiedEntries);
+    parkingOkPlatesCache = normalizedPlates;
+    setParkingOkEntries(verifiedEntries);
+    setParkingOkPlates(new Set(normalizedPlates));
+  }
+
   async function saveParkingEditor() {
     if (!parkingEditingId || !editingParkingLocation) {
       return;
     }
 
     if (editingParkingLocation === "parking_ok") {
-      if (!specialOptionsEnabled) {
+      const originalEntry = plates.find(
+        (entry) => entry.id === parkingEditingId
+      );
+
+      if (
+        manualParkingOkPromotion(
+          editingParkingLocation,
+          specialOptionsEnabled,
+          originalEntry?.parkingLocation
+        ) === "blocked"
+      ) {
         addAlert("Las opciones especiales están desactivadas", "error");
         closeParkingEditor();
         return;
       }
 
       try {
-        const originalEntry = plates.find(
-          (entry) => entry.id === parkingEditingId
-        );
-
         if (!originalEntry) {
           addAlert("No se encontró la detección original", "error");
           return;
         }
 
-        const newParkingOkEntry = {
-          id: createOpaqueId(),
-          licensePlate: originalEntry.licensePlate,
-          timestamp: originalEntry.timestamp,
-          ...(originalEntry.location
-            ? { location: originalEntry.location }
-            : {}),
-        };
-
-        await addParkingOkEntries([
-          newParkingOkEntry,
-        ]);
-
-        const verifiedEntries = await loadParkingOkEntries();
-
-        const normalizedPlate = originalEntry.licensePlate
-          .trim()
-          .toUpperCase()
-          .replace(/\s+/g, "");
-
-        const parkingOkWasSaved = verifiedEntries.some(
-          (entry) =>
-            entry.licensePlate
-              .trim()
-              .toUpperCase()
-              .replace(/\s+/g, "") === normalizedPlate &&
-            entry.timestamp === originalEntry.timestamp
-        );
-
-        if (!parkingOkWasSaved) {
-          throw new Error(
-            "No se pudo verificar el guardado de PARKING OK."
-          );
-        }
-
-        await deletePlate(originalEntry.id);
-
-        setParkingOkPlates(
-          new Set(
-            verifiedEntries.map((entry) =>
-              entry.licensePlate
-                .trim()
-                .toUpperCase()
-                .replace(/\s+/g, "")
-            )
-          )
-        );
+        await promoteDetectionToParkingOk(originalEntry);
 
         setSelectedPlate(null);
         closeParkingEditor();
@@ -1303,6 +1307,41 @@ export default function HistoryScreen() {
             ),
           };
         });
+      } else if (editingParkingLocation === "parking_ok") {
+        // Establecer Parking OK desde "Editar Matrícula" mueve el
+        // registro al almacén Parking OK igual que el editor de
+        // tipo, con la matrícula ya editada y el GPS que tuviera
+        // la detección (p. ej. duplicar, editar GPS y guardar
+        // como Parking OK). Antes solo se ponía el tipo en la
+        // detección normal y no entraba en el almacén.
+        const originalEntry = plates.find(
+          (entry) => entry.id === editingPlateId
+        );
+
+        if (
+          manualParkingOkPromotion(
+            editingParkingLocation,
+            specialOptionsEnabled,
+            originalEntry?.parkingLocation
+          ) === "blocked"
+        ) {
+          addAlert("Las opciones especiales están desactivadas", "error");
+          return;
+        }
+
+        if (!originalEntry) {
+          throw new Error("No se encontró la detección original.");
+        }
+
+        await promoteDetectionToParkingOk(originalEntry, newPlate);
+
+        setEditingPlateId(null);
+        setEditingText("");
+        setEditingParkingLocation(null);
+        setSelectedPlate(null);
+
+        addAlert("Agregado PARKING OK", "success");
+        return;
       } else {
         await updatePlate(editingPlateId, {
           licensePlate: newPlate,
