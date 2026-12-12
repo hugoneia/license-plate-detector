@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -19,6 +20,19 @@ interface AlertsContextValue {
 }
 
 const AlertsContext = createContext<AlertsContextValue | null>(null);
+
+// Acciones en un contexto aparte: las pantallas solo necesitan
+// addAlert/removeAlert (estables), pero al suscribirse al contexto
+// completo se re-renderizaban todas las pestañas montadas cada vez
+// que un toast aparecía o desaparecía, porque el array de alerts
+// cambiaba la identidad del valor. Con el contexto de acciones,
+// un toast solo re-renderiza el overlay que lo pinta.
+type AlertsActionsValue = Pick<
+  AlertsContextValue,
+  "addAlert" | "removeAlert" | "clearAlerts"
+>;
+
+const AlertsActionsContext = createContext<AlertsActionsValue | null>(null);
 
 export function AlertsProvider({ children }: { children: React.ReactNode }) {
   const [alerts, setAlerts] = useState<Alert[]>([]);
@@ -81,12 +95,19 @@ export function AlertsProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const actions = useMemo(
+    () => ({ addAlert, removeAlert, clearAlerts }),
+    [addAlert, removeAlert, clearAlerts]
+  );
+  const value = useMemo(
+    () => ({ alerts, addAlert, removeAlert, clearAlerts }),
+    [alerts, addAlert, removeAlert, clearAlerts]
+  );
+
   return (
-    <AlertsContext.Provider
-      value={{ alerts, addAlert, removeAlert, clearAlerts }}
-    >
-      {children}
-    </AlertsContext.Provider>
+    <AlertsActionsContext.Provider value={actions}>
+      <AlertsContext.Provider value={value}>{children}</AlertsContext.Provider>
+    </AlertsActionsContext.Provider>
   );
 }
 
@@ -95,6 +116,17 @@ export function useAlerts() {
 
   if (!context) {
     throw new Error("useAlerts debe utilizarse dentro de AlertsProvider");
+  }
+
+  return context;
+}
+
+/** Solo acciones (estables): no re-renderiza al aparecer/desaparecer toasts. */
+export function useAlertActions() {
+  const context = useContext(AlertsActionsContext);
+
+  if (!context) {
+    throw new Error("useAlertActions debe utilizarse dentro de AlertsProvider");
   }
 
   return context;

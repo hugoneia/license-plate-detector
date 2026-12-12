@@ -58,14 +58,17 @@ export function QuickEntryModal({
     return SPANISH_PLATE_REGEX.test(plate.trim());
   };
 
+  // Set memoizado: antes cada tecla recorría las 8.751 matrículas
+  // con toUpperCase por entrada en checkPlateExists.
+  const existingPlateSet = React.useMemo(
+    () => new Set(existingPlates.map((p) => p.toUpperCase())),
+    [existingPlates]
+  );
+
   const checkPlateExists = (plate: string): boolean => {
     if (!plate.trim()) return false;
 
-    const upperPlate = plate.toUpperCase().trim();
-
-    return existingPlates.some(
-      (p) => p.toUpperCase() === upperPlate
-    );
+    return existingPlateSet.has(plate.toUpperCase().trim());
   };
 
   React.useEffect(() => {

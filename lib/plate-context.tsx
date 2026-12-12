@@ -98,7 +98,13 @@ export function PlateDataProvider({
           plate = decrypted;
         }
       }
-      return { ...entry, licensePlate: plate };
+      // Sin cambios, misma referencia: permite a diffEntries
+      // reconocer la fila intacta sin serializarla (ver
+      // lib/sqlite-core.ts) y evita 8.751 objetos nuevos por
+      // lectura/escritura.
+      return plate === entry.licensePlate
+        ? entry
+        : { ...entry, licensePlate: plate };
     });
 
   const loadPlainEntriesFromStorage = async (): Promise<{
@@ -238,7 +244,14 @@ export function PlateDataProvider({
           plate = encryptPlate(plate, masterPass);
         }
 
-        return { ...entry, licensePlate: plate };
+        // Misma referencia si la matrícula a almacenar es la que
+        // ya trae el registro (caso normal sin LOPD, o fila
+        // intacta con ciphertext reutilizado y registro en plano
+        // distinto: ahí plate !== entry.licensePlate y se crea
+        // objeto nuevo, como antes).
+        return plate === entry.licensePlate
+          ? entry
+          : { ...entry, licensePlate: plate };
       });
 
       // Verificación final fail-closed: con LOPD activo ningún

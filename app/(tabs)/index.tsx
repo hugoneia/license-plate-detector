@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   loadCameraZoomPreference,
   saveCameraZoomPreference,
@@ -21,7 +21,7 @@ import * as Location from "expo-location";
 import { MaterialIcons } from "@expo/vector-icons";
 import { ScreenContainer } from "@/components/screen-container";
 import { QuickEntryModal } from "@/components/quick-entry-modal";
-import { useAlerts } from "@/hooks/use-alerts";
+import { useAlertActions } from "@/hooks/use-alerts";
 import { useGeolocation } from "@/hooks/use-geolocation";
 import { usePlates } from "@/lib/plate-context";
 import { createOpaqueId } from "@/lib/opaque-id";
@@ -92,7 +92,9 @@ export default function CameraScreen() {
   const [quickEntryLoading, setQuickEntryLoading] = useState(false);
   const [capturedLocation, setCapturedLocation] = useState<GeoLocation | null>(null);
   const [prefilledPlate, setPrefilledPlate] = useState<string>("");
-  const [gpsEnabled, setGpsEnabled] = useState(false);
+  // Sin estado gpsEnabled: nunca se leía en la UI y cada fix del
+  // watch de máxima precisión hacía setGpsEnabled(true),
+  // re-renderizando Cámara entera cada ~1 s incluso sin foco.
   const [gpsDeviceStatus, setGpsDeviceStatus] = useState(false);
   const [gpsStatusChecked, setGpsStatusChecked] = useState(false);
   const [zoom, setZoom] = useState<ZoomPresetValue>(
@@ -112,6 +114,12 @@ export default function CameraScreen() {
   const latestLocationRef = useRef<{ latitude: number; longitude: number } | null>(null);
   const gpsPulse = useRef(new Animated.Value(1)).current;
   const gpsInitialNoticeShown = useRef(false);
+  // Espejos para no llamar a setState con el mismo valor: el
+  // intervalo de estado GPS (2 s) y el watch de máxima precisión
+  // (1 s) corren también con la pestaña sin enfocar, y cada
+  // setState re-renderizaba Cámara entera aunque nada cambiara.
+  const gpsDeviceStatusRef = useRef(false);
+  const gpsStatusCheckedRef = useRef(false);
   const gpsInitialNoticeAlertId = useRef<string | null>(null);
 
   // El indicador pulsa mediante escala, no mediante opacidad:
@@ -146,7 +154,7 @@ export default function CameraScreen() {
   }, [gpsDeviceStatus, isFocused, gpsPulse]);
 
   // 4️⃣ HOOKS DE SERVICIOS PERSONALIZADOS (Custom Hooks)
-  const { addAlert, removeAlert } = useAlerts();
+  const { addAlert, removeAlert } = useAlertActions();
   const { getCurrentLocation } = useGeolocation();
   const { anonymizePlate } = usePlateAnonymization();
 
@@ -275,12 +283,24 @@ export default function CameraScreen() {
     async function checkGPSStatus() {
       try {
         const status = await Location.getProviderStatusAsync();
-        setGpsDeviceStatus(status.locationServicesEnabled);
-        setGpsStatusChecked(true);
+        if (gpsDeviceStatusRef.current !== status.locationServicesEnabled) {
+          gpsDeviceStatusRef.current = status.locationServicesEnabled;
+          setGpsDeviceStatus(status.locationServicesEnabled);
+        }
+        if (!gpsStatusCheckedRef.current) {
+          gpsStatusCheckedRef.current = true;
+          setGpsStatusChecked(true);
+        }
       } catch (error) {
         console.error("Error verificando estado GPS:", error);
-        setGpsDeviceStatus(false);
-        setGpsStatusChecked(true);
+        if (gpsDeviceStatusRef.current) {
+          gpsDeviceStatusRef.current = false;
+          setGpsDeviceStatus(false);
+        }
+        if (!gpsStatusCheckedRef.current) {
+          gpsStatusCheckedRef.current = true;
+          setGpsStatusChecked(true);
+        }
       }
     }
     checkGPSStatus();
@@ -332,7 +352,6 @@ export default function CameraScreen() {
 
         // No volver a solicitarlo si el usuario ya denegó el permiso.
         if (locationPermission.status !== "undetermined") {
-          setGpsEnabled(false);
           return;
         }
 
@@ -341,14 +360,11 @@ export default function CameraScreen() {
 
         if (!isMounted) return;
 
-        if (locationResult.status !== "granted") {
-          setGpsEnabled(false);
-        }
+        // Si no se concede, el indicador GPS de la UI ya refleja
+        // el estado del dispositivo; no hay estado que actualizar.
+        void locationResult;
       } catch (error) {
         console.error("Error solicitando permisos iniciales:", error);
-        if (isMounted) {
-          setGpsEnabled(false);
-        }
       }
     }
 
@@ -387,7 +403,6 @@ export default function CameraScreen() {
         if (!isMounted) return;
 
         if (permission.status !== "granted") {
-          setGpsEnabled(false);
           return;
         }
 
@@ -396,7 +411,6 @@ export default function CameraScreen() {
         if (!isMounted) return;
 
         if (!servicesEnabled) {
-          setGpsEnabled(false);
           return;
         }
 
@@ -409,7 +423,6 @@ export default function CameraScreen() {
           (location) => {
             if (!isMounted) return;
 
-            setGpsEnabled(true);
             latestLocationRef.current = {
               latitude: location.coords.latitude,
               longitude: location.coords.longitude,
@@ -424,10 +437,8 @@ export default function CameraScreen() {
 
         subscription = newSubscription;
         locationSubscription.current = newSubscription;
-        setGpsEnabled(true);
       } catch (error) {
         console.error("Error inicializando GPS:", error);
-        if (isMounted) setGpsEnabled(false);
       }
     }
 
@@ -463,6 +474,15 @@ export default function CameraScreen() {
         setIsTorchOn(false);
       };
     }, [])
+  );
+
+  // Memoizado: antes era un array nuevo de 8.751 strings en cada
+  // render de Camara, y QuickEntryModal lo tiene en deps de un
+  // efecto que reenfoca el input, asi que ese efecto se redisparaba
+  // con cualquier render mientras el modal estaba abierto.
+  const existingPlateNames = useMemo(
+    () => plates.map((p) => p.licensePlate),
+    [plates]
   );
 
   // 6️⃣ CALLBACKS DE ACCIONES (useCallback)
@@ -896,7 +916,7 @@ export default function CameraScreen() {
         onSubmit={handleQuickEntrySubmit}
         isLoading={quickEntryLoading}
         initialPlate={prefilledPlate}
-        existingPlates={plates.map((p) => p.licensePlate)}
+        existingPlates={existingPlateNames}
       />
     </ScreenContainer>
   );

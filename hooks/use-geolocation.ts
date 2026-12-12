@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useEffect, useCallback } from "react";
 import * as Location from "expo-location";
 import { Platform } from "react-native";
 import type { GeoLocation } from "@/types/license-plate";
@@ -16,63 +16,66 @@ function toGeoLocation(location: Location.LocationObject): LocationResult {
       : {}),
     timestamp: typeof location.timestamp === "number" ? location.timestamp : Date.now(),
   };
+}
 
+// Última posición conocida del tracking, compartida por todas las
+// pantallas que usan el hook (Cámara e Historial). Antes cada
+// pantalla creaba su propia suscripción watchPositionAsync y,
+// peor, guardaba cada fix en un useState: como el objeto era nuevo
+// en cada fix, la pantalla anfitriona se re-renderizaba entera con
+// cada actualización GPS (cada ~1 s en movimiento), estuviera o no
+// enfocada, aunque ninguna pantalla usa ese estado (solo
+// getCurrentLocation). Ahora hay una única suscripción compartida
+// y la posición vive solo en esta variable de módulo: ningún fix
+// provoca renders. La precisión y la frecuencia del tracking no
+// cambian (Balanced, 1 s / 5 m), así que el fallback de
+// getCurrentLocation sigue igual de fresco.
+let latestSharedLocation: LocationResult | null = null;
+let sharedSubscription: Location.LocationSubscription | null = null;
+let sharedTrackingStarting = false;
+
+function ensureSharedTracking(): void {
+  if (Platform.OS === "web" || sharedSubscription || sharedTrackingStarting) {
+    return;
+  }
+  sharedTrackingStarting = true;
+
+  void (async () => {
+    try {
+      const { status } = await Location.getForegroundPermissionsAsync();
+      if (status !== "granted") {
+        return;
+      }
+
+      const enabled = await Location.hasServicesEnabledAsync();
+      if (!enabled) {
+        return;
+      }
+
+      sharedSubscription = await Location.watchPositionAsync(
+        {
+          accuracy: Location.Accuracy.Balanced,
+          timeInterval: 1000,
+          distanceInterval: 5,
+        },
+        (nextLocation) => {
+          latestSharedLocation = toGeoLocation(nextLocation);
+        }
+      );
+    } catch (err) {
+      console.error("Error en tracking de GPS:", err);
+    } finally {
+      // Si no se pudo crear la suscripción (permiso denegado, GPS
+      // apagado, error), el próximo montaje del hook lo reintenta,
+      // como hacía cada pantalla con su propia suscripción.
+      sharedTrackingStarting = false;
+    }
+  })();
 }
 
 export function useGeolocation() {
-  const [location, setLocation] = useState<GeoLocation | "NO GPS" | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const latestLocationRef = useRef<LocationResult | null>(null);
-
-  // Monitoreo eficiente de GPS sin bucles. La ref conserva la última posición
-  // sin depender de closures obsoletas en getCurrentLocation.
   useEffect(() => {
-    if (Platform.OS === "web") {
-      return;
-    }
-
-    let subscription: Location.LocationSubscription | null = null;
-    let isMounted = true;
-
-    async function startTracking() {
-      try {
-        const { status } = await Location.getForegroundPermissionsAsync();
-        if (status !== "granted") {
-          if (isMounted) setLocation("NO GPS");
-          return;
-        }
-
-        const enabled = await Location.hasServicesEnabledAsync();
-        if (!enabled) {
-          if (isMounted) setLocation("NO GPS");
-          return;
-        }
-
-        subscription = await Location.watchPositionAsync(
-          {
-            accuracy: Location.Accuracy.Balanced,
-            timeInterval: 1000,
-            distanceInterval: 5,
-          },
-          (nextLocation) => {
-            const nextGeoLocation = toGeoLocation(nextLocation);
-            latestLocationRef.current = nextGeoLocation;
-            if (isMounted) setLocation(nextGeoLocation);
-          }
-        );
-      } catch (err) {
-        console.error("Error en tracking de GPS:", err);
-        if (isMounted) setLocation("NO GPS");
-      }
-    }
-
-    void startTracking();
-
-    return () => {
-      isMounted = false;
-      subscription?.remove();
-    };
+    ensureSharedTracking();
   }, []);
 
   const getCurrentLocation = useCallback(async (): Promise<GeoLocation | "NO GPS"> => {
@@ -80,19 +83,14 @@ export function useGeolocation() {
       return "NO GPS";
     }
 
-    setIsLoading(true);
-    setError(null);
-
     try {
       const { status } = await Location.getForegroundPermissionsAsync();
       if (status !== "granted") {
-        setLocation("NO GPS");
         return "NO GPS";
       }
 
       const enabled = await Location.hasServicesEnabledAsync();
       if (!enabled) {
-        setLocation("NO GPS");
         return "NO GPS";
       }
 
@@ -107,8 +105,7 @@ export function useGeolocation() {
 
       currentPositionPromise
         .then((currentPosition) => {
-          const freshLocation = toGeoLocation(currentPosition);
-          latestLocationRef.current = freshLocation;
+          latestSharedLocation = toGeoLocation(currentPosition);
         })
         .catch(() => {
           // El resultado tardío o fallido no debe alterar el flujo de registro.
@@ -121,41 +118,27 @@ export function useGeolocation() {
 
       if (currentPosition) {
         const freshLocation = toGeoLocation(currentPosition);
-        latestLocationRef.current = freshLocation;
-        setLocation(freshLocation);
+        latestSharedLocation = freshLocation;
         return freshLocation;
       }
 
       // Al expirar el límite, se usa la posición más reciente que haya llegado
-      // del tracking (o la última adquisición puntual completada).
-      const fallbackLocation = latestLocationRef.current;
-      if (fallbackLocation) {
-        setLocation(fallbackLocation);
-        return fallbackLocation;
-      }
-
-      setLocation("NO GPS");
-      return "NO GPS";
+      // del tracking (o la ultima adquisición puntual completada).
+      return latestSharedLocation ?? "NO GPS";
     } catch (err) {
       console.error("Error al obtener ubicación:", err);
-      const fallbackLocation = latestLocationRef.current;
-      if (fallbackLocation) {
-        setLocation(fallbackLocation);
-        return fallbackLocation;
-      }
-
-      setLocation("NO GPS");
-      setError("No se pudo obtener la ubicación");
-      return "NO GPS";
-    } finally {
-      setIsLoading(false);
+      return latestSharedLocation ?? "NO GPS";
     }
   }, []);
 
+  // location/isLoading/error se conservan en la API por
+  // compatibilidad, pero ya no son estado reactivo: ninguna
+  // pantalla los consumía y mantenerlos costaba un re-render de la
+  // pantalla anfitriona por cada fix GPS.
   return {
-    location,
-    isLoading,
-    error,
+    location: null as GeoLocation | "NO GPS" | null,
+    isLoading: false,
+    error: null as string | null,
     getCurrentLocation,
   };
 }

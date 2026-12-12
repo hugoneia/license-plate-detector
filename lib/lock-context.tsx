@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from "react";
+import React, { createContext, useCallback, useContext, useMemo, useState, useEffect, ReactNode } from "react";
 import { readLockEnabled, setLockEnabled as persistLockEnabled } from "@/lib/crypto";
 
 interface LockContextType {
@@ -17,7 +17,7 @@ export function LockProvider({ children }: { children: ReactNode }) {
   const [lockEnabled, setLockEnabledState] = useState<boolean>(false);
   const [lockStatusReady, setLockStatusReady] = useState<boolean>(false);
 
-  const refreshLockStatus = async () => {
+  const refreshLockStatus = useCallback(async () => {
     try {
       const enabled = await readLockEnabled();
       setLockEnabledState(enabled);
@@ -28,9 +28,9 @@ export function LockProvider({ children }: { children: ReactNode }) {
       // Sin lectura fiable no se desbloquea nada (fail-closed).
       console.error("Error refreshing lock status:", error);
     }
-  };
+  }, []);
 
-  const setLockEnabled = async (enabled: boolean) => {
+  const setLockEnabled = useCallback(async (enabled: boolean) => {
     try {
       await persistLockEnabled(enabled);
       setLockEnabledState(enabled);
@@ -42,7 +42,7 @@ export function LockProvider({ children }: { children: ReactNode }) {
       console.error("Error setting lock enabled:", error);
       throw error;
     }
-  };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -80,11 +80,22 @@ export function LockProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  return (
-    <LockContext.Provider value={{ isLocked, setIsLocked, lockEnabled, lockStatusReady, setLockEnabled, refreshLockStatus }}>
-      {children}
-    </LockContext.Provider>
+  // Valor memoizado: sin esto, cada render del proveedor creaba un
+  // objeto nuevo y re-renderizaba a todos los consumidores
+  // (Cámara, Ajustes y el layout raíz).
+  const value = useMemo(
+    () => ({
+      isLocked,
+      setIsLocked,
+      lockEnabled,
+      lockStatusReady,
+      setLockEnabled,
+      refreshLockStatus,
+    }),
+    [isLocked, lockEnabled, lockStatusReady, setLockEnabled, refreshLockStatus]
   );
+
+  return <LockContext.Provider value={value}>{children}</LockContext.Provider>;
 }
 
 export function useLock() {

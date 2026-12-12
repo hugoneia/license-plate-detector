@@ -2,6 +2,7 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useMemo,
   useState,
 } from "react";
 
@@ -40,6 +41,17 @@ interface AppDialogContextValue {
 const AppDialogContext =
   createContext<AppDialogContextValue | null>(null);
 
+// Acciones en un contexto aparte, como en use-alerts: las
+// pantallas solo necesitan showDialog (estable) y no deben
+// re-renderizarse enteras cada vez que un diálogo se abre/cierra.
+type AppDialogActionsValue = Pick<
+  AppDialogContextValue,
+  "showDialog" | "closeDialog"
+>;
+
+const AppDialogActionsContext =
+  createContext<AppDialogActionsValue | null>(null);
+
 export function AppDialogProvider({
   children,
 }: {
@@ -64,12 +76,21 @@ export function AppDialogProvider({
     setDialog(null);
   }, []);
 
+  const actions = useMemo(
+    () => ({ showDialog, closeDialog }),
+    [showDialog, closeDialog]
+  );
+  const value = useMemo(
+    () => ({ dialog, showDialog, closeDialog }),
+    [dialog, showDialog, closeDialog]
+  );
+
   return (
-    <AppDialogContext.Provider
-      value={{ dialog, showDialog, closeDialog }}
-    >
-      {children}
-    </AppDialogContext.Provider>
+    <AppDialogActionsContext.Provider value={actions}>
+      <AppDialogContext.Provider value={value}>
+        {children}
+      </AppDialogContext.Provider>
+    </AppDialogActionsContext.Provider>
   );
 }
 
@@ -79,6 +100,19 @@ export function useAppDialog() {
   if (!context) {
     throw new Error(
       "useAppDialog debe utilizarse dentro de AppDialogProvider"
+    );
+  }
+
+  return context;
+}
+
+/** Solo acciones (estables): no re-renderiza al abrir/cerrar diálogos. */
+export function useAppDialogActions() {
+  const context = useContext(AppDialogActionsContext);
+
+  if (!context) {
+    throw new Error(
+      "useAppDialogActions debe utilizarse dentro de AppDialogProvider"
     );
   }
 

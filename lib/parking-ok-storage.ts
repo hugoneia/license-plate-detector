@@ -177,10 +177,12 @@ function decryptParkingOkEntries(
   password: string
 ): ParkingOkEntry[] {
   if (!password) {
-    return rawEntries.map((entry) => ({
-      ...entry,
-      licensePlate: normalizeLicensePlate(entry.licensePlate),
-    }));
+    return rawEntries.map((entry) => {
+      const normalized = normalizeLicensePlate(entry.licensePlate);
+      return normalized === entry.licensePlate
+        ? entry
+        : { ...entry, licensePlate: normalized };
+    });
   }
 
   return rawEntries.map((entry) => {
@@ -300,10 +302,12 @@ function updateCacheAfterWrite(
   changeVersion: number
 ): void {
   parkingOkCacheGeneration += 1;
-  cachedParkingOkEntries = logicalEntries.map((entry) => ({
-    ...entry,
-    licensePlate: normalizeLicensePlate(entry.licensePlate),
-  }));
+  cachedParkingOkEntries = logicalEntries.map((entry) => {
+    const normalized = normalizeLicensePlate(entry.licensePlate);
+    return normalized === entry.licensePlate
+      ? entry
+      : { ...entry, licensePlate: normalized };
+  });
   cachedParkingOkChangeVersion = changeVersion;
   notifyParkingOkChanges();
 }

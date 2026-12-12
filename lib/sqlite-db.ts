@@ -139,9 +139,20 @@ async function openDatabase(): Promise<SQLiteDatabase | null> {
     return null;
   }
   const database = await sqlite.openDatabaseAsync(SQLITE_DB_NAME);
-  for (const statement of SCHEMA_STATEMENTS) {
-    await database.execAsync(statement);
+  // WAL: las lecturas no bloquean a la escritura ni al revés y el
+  // commit de cada transacción es más barato que con el journal
+  // clásico (rollback). synchronous se deja en su valor por
+  // defecto (FULL): no se cambia la garantía de durabilidad.
+  // Si el pragma fallara en algún entorno, se sigue con el modo
+  // por defecto en vez de impedir el arranque.
+  try {
+    await database.execAsync("PRAGMA journal_mode = WAL;");
+  } catch {
+    // Sin WAL la app funciona igual, solo algo más lenta al escribir.
   }
+  // Todo el esquema en una sola llamada: antes eran 13 execAsync
+  // secuenciales con su ida y vuelta al puente en cada arranque.
+  await database.execAsync(SCHEMA_STATEMENTS.join(";\n") + ";");
   return database;
 }
 
@@ -401,8 +412,14 @@ async function migrateFromAsyncStorage(
 
     // Verificación antes de marcar migrado: conteos y checksum
     // leídos de vuelta dentro de la misma transacción.
-    const platesBack = await readCollectionRows(txn, "plates");
-    const parkingBack = await readCollectionRows(txn, "parking_ok");
+    const platesBackRows = (await readCollectionRows(txn, "plates")).rows;
+    const parkingBackRows = (await readCollectionRows(txn, "parking_ok")).rows;
+    const platesBack = {
+      entries: platesBackRows.map((row) => JSON.parse(row.entryJson) as unknown),
+    };
+    const parkingBack = {
+      entries: parkingBackRows.map((row) => JSON.parse(row.entryJson) as unknown),
+    };
     const homeBack = await readHomeState(txn);
 
     const verify = (
@@ -472,12 +489,21 @@ async function migrateFromAsyncStorage(
 
 type CollectionTable = "plates" | "parking_ok";
 
-type StoredRow = { id: string; position: number; entryJson: string };
+type StoredRow = {
+  id: string;
+  position: number;
+  entryJson: string;
+  // Registro ya parseado y validado, cuando readRawCollection lo
+  // ha leído. Permite a diffEntries saltarse el JSON.stringify de
+  // las filas que llegan por referencia sin tocar (ver
+  // lib/sqlite-core.ts).
+  entry?: unknown;
+};
 
 async function readCollectionRows(
   executor: SQLiteDatabase,
   table: CollectionTable
-): Promise<{ rows: StoredRow[]; entries: unknown[] }> {
+): Promise<{ rows: StoredRow[] }> {
   const rawRows = await executor.getAllAsync<{
     id: string;
     position: number;
@@ -488,8 +514,12 @@ async function readCollectionRows(
     position: row.position,
     entryJson: row.entry_json,
   }));
-  const entries = rows.map((row) => JSON.parse(row.entryJson) as unknown);
-  return { rows, entries };
+  // Sin JSON.parse aquí: readRawCollection parsea cada fila una
+  // sola vez para validarla. Antes esta función parseaba las
+  // 8.751 filas y readRawCollection las volvía a parsear, así que
+  // cada lectura completa (arranque y cada escritura, que relee
+  // todo) pagaba el doble de parseo.
+  return { rows };
 }
 
 /**
@@ -522,7 +552,7 @@ async function readRawCollection<T extends { id: string }>(
       continue;
     }
     entries.push(result.entry);
-    validRows.push(row);
+    validRows.push({ ...row, entry: result.entry });
   }
 
   if (invalid.length > 0) {

@@ -7,7 +7,7 @@ import { MaterialIcons } from "@expo/vector-icons";
 
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
-import { useAppDialog } from "@/hooks/use-app-dialog";
+import { useAppDialogActions } from "@/hooks/use-app-dialog";
 import { useBackHandler } from "@/hooks/use-back-handler";
 import { usePushWhenReady } from "@/hooks/use-push-when-ready";
 import type { LicensePlateEntry, GroupedLicensePlate } from "@/types/license-plate";
@@ -40,7 +40,7 @@ zones: [],
 	const appState = useRef(AppState.currentState);
 	const pushWhenReady = usePushWhenReady();
 
-  const { showDialog } = useAppDialog();
+  const { showDialog } = useAppDialogActions();
 const colors = useColors();
 const { anonymizePlate } = usePlateAnonymization();
 
@@ -193,7 +193,12 @@ try {
 const data = await loadExclusionZonesConfig();
 
   if (data) {
-    setExclusionZonesConfig(data);
+    // Solo aplicar si cambió de verdad: un objeto nuevo con el
+    // mismo contenido invalidaba los useMemo y reagrupaba los
+    // 8.751 registros en cada visita a Estadísticas.
+    setExclusionZonesConfig((current) =>
+      JSON.stringify(current) === JSON.stringify(data) ? current : data
+    );
   }
 } catch (error) {
   console.error("Error loading exclusion zones:", error);

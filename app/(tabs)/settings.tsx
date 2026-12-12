@@ -21,8 +21,8 @@ import {
 } from "@/lib/crypto";
 
 import { ScreenContainer } from "@/components/screen-container";
-import { useAlerts } from "@/hooks/use-alerts";
-import { useAppDialog } from "@/hooks/use-app-dialog";
+import { useAlertActions } from "@/hooks/use-alerts";
+import { useAppDialogActions } from "@/hooks/use-app-dialog";
 import { useColors } from "@/hooks/use-colors";
 import type { LicensePlateEntry } from "@/types/license-plate";
 import type { ExclusionZone, ExclusionZonesConfig } from "@/types/exclusion-zone";
@@ -182,8 +182,8 @@ function PasswordField({
 export default function SettingsScreen() {
 
   const { enabled: anonymizationEnabled, setEnabled: setAnonymizationEnabled } = usePlateAnonymization();
-  const { addAlert } = useAlerts();
-  const { showDialog } = useAppDialog();
+  const { addAlert } = useAlertActions();
+  const { showDialog } = useAppDialogActions();
   const { plates, refreshPlates, getStorageDiagnostics, persistImportedPlates, deleteAllPlates } = usePlates();
   const [diagnostics, setDiagnostics] = useState<any | null>(null);
   const [isRunningDiag, setIsRunningDiag] = useState(false);
@@ -279,9 +279,24 @@ export default function SettingsScreen() {
     }
   };
 
-  useEffect(() => {
-    runDiagnostics();
-  }, [plates]);
+  // Diagnóstico solo con Ajustes enfocado y solo si las
+  // matrículas cambiaron desde el último: antes corría con cada
+  // cambio de plates aunque la pestaña no estuviera visible
+  // (consulta COUNT/SUM sobre toda la tabla + re-render de esta
+  // pantalla entera, dos veces por el flag isRunningDiag).
+  const lastDiagnosticsPlatesRef = useRef<LicensePlateEntry[] | null>(null);
+  useFocusEffect(
+    useCallback(() => {
+      if (lastDiagnosticsPlatesRef.current === plates) {
+        return;
+      }
+      lastDiagnosticsPlatesRef.current = plates;
+      void runDiagnostics();
+      // runDiagnostics se recrea en cada render; el disparador
+      // real es el foco + la identidad de plates.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [plates])
+  );
   const { setLockEnabled } = useLock();
   const colors = useColors();
   const [isExporting, setIsExporting] = useState(false);

@@ -443,7 +443,7 @@ export type EntryDiff<T> = {
  * se reescribe el blob entero.
  */
 export function diffEntries<T extends { id: string }>(
-  current: readonly (PositionedId & { entryJson: string })[],
+  current: readonly (PositionedId & { entryJson: string; entry?: unknown })[],
   next: readonly T[]
 ): EntryDiff<T> {
   const positions = planPositions(
@@ -459,8 +459,17 @@ export function diffEntries<T extends { id: string }>(
     const stored = currentById.get(entry.id);
     if (
       !stored ||
-      stored.entryJson !== JSON.stringify(entry) ||
-      stored.position !== position
+      stored.position !== position ||
+      // Atajo por referencia: si el registro que llega es el mismo
+      // objeto que se leyó de la fila, no ha cambiado y no hace
+      // falta serializarlo para compararlo. Sin esto, cada
+      // escritura (un alta, una edición) hacía JSON.stringify de
+      // los 8.751 registros para descubrir que solo cambiaba uno.
+      // Es seguro porque los registros se tratan como inmutables
+      // en toda la app (nadie muta un entry en sitio; los cambios
+      // crean objetos nuevos con spread).
+      (stored.entry !== entry &&
+        stored.entryJson !== JSON.stringify(entry))
     ) {
       upserts.push({ entry, position });
     }
