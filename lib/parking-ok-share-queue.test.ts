@@ -64,15 +64,15 @@ describe("parking-ok-share-queue", () => {
 
     // El primero sigue siendo el pendiente y su fichero existe.
     const pending = await loadPendingParkingOkShare();
-    expect(pending?.uri).toBe(first.pending.uri);
-    expect(mocks.files.has(first.pending.uri)).toBe(true);
+    expect(pending?.uri).toBe(first.pending!.uri);
+    expect(mocks.files.has(first.pending!.uri)).toBe(true);
 
     // Al retirar el primero (importado/descartado) aparece el segundo.
-    await clearPendingParkingOkShare(first.pending.uri);
+    await clearPendingParkingOkShare(first.pending!.uri);
     const next = await loadPendingParkingOkShare();
-    expect(next?.uri).toBe(second.pending.uri);
-    expect(mocks.files.has(first.pending.uri)).toBe(false);
-    expect(mocks.files.has(second.pending.uri)).toBe(true);
+    expect(next?.uri).toBe(second.pending!.uri);
+    expect(mocks.files.has(first.pending!.uri)).toBe(false);
+    expect(mocks.files.has(second.pending!.uri)).toBe(true);
   });
 
   it("el mismo CSV emitido otra vez en caliente no se encola duplicado", async () => {
@@ -98,16 +98,68 @@ describe("parking-ok-share-queue", () => {
     expect(second.deduplicated).toBe(true);
     expect(third.deduplicated).toBe(true);
     expect(second.queueLength).toBe(1);
-    expect(second.pending.uri).toBe(first.pending.uri);
+    expect(second.pending!.uri).toBe(first.pending!.uri);
 
-    // Tras importar/descartar el primero, compartirlo de nuevo sí
-    // se encola: la deduplicación solo colapsa pendientes.
-    await clearPendingParkingOkShare(first.pending.uri);
+    // Tras importar/descartar, una re-emisión tardía del mismo
+    // intent (recreación + refresh AppState) NO se re-encola: la
+    // huella queda en las tumbas de resueltos 5 minutos. Antes se
+    // encolaba otra copia y aparecía el diálogo duplicado.
+    await clearPendingParkingOkShare(first.pending!.uri);
     const again = await enqueueParkingOkShare({
       uri: "content://a.csv",
       name: "parking-ok.csv",
     });
-    expect(again.deduplicated).toBe(false);
+    expect(again.alreadyResolved).toBe(true);
+    expect(again.deduplicated).toBe(true);
+    expect(again.pending).toBeNull();
+    expect(again.queueLength).toBe(0);
+    expect(await loadPendingParkingOkShare()).toBeNull();
+  });
+
+  it("una exportación nueva con otro nombre no queda bloqueada por la tumba", async () => {
+    mocks.files.set("content://a.csv", "1234BCD,1,2");
+
+    const first = await enqueueParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok-20261212-160000.csv",
+    });
+    await clearPendingParkingOkShare(first.pending!.uri);
+
+    // Mismo contenido, nombre nuevo con timestamp: es una
+    // exportación nueva, no una re-emisión.
+    const fresh = await enqueueParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok-20261212-160500.csv",
+    });
+    expect(fresh.alreadyResolved).toBe(false);
+    expect(fresh.deduplicated).toBe(false);
+    expect(fresh.queueLength).toBe(1);
+  });
+
+  it("pasado el TTL de la tumba, el mismo archivo se encola de nuevo", async () => {
+    mocks.files.set("content://a.csv", "1234BCD,1,2");
+
+    const first = await enqueueParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok.csv",
+    });
+    await clearPendingParkingOkShare(first.pending!.uri);
+
+    // Envejecer la tumba más allá de los 5 minutos.
+    const raw = mocks.storage.get("parking_ok_shared_csv_resolved_keys");
+    expect(raw).toBeTruthy();
+    const keys = JSON.parse(raw!) as { key: string; resolvedAt: number }[];
+    keys[0].resolvedAt = Date.now() - 6 * 60_000;
+    mocks.storage.set(
+      "parking_ok_shared_csv_resolved_keys",
+      JSON.stringify(keys)
+    );
+
+    const again = await enqueueParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok.csv",
+    });
+    expect(again.alreadyResolved).toBe(false);
     expect(again.queueLength).toBe(1);
   });
 
@@ -141,6 +193,6 @@ describe("parking-ok-share-queue", () => {
     });
 
     const pending = await loadPendingParkingOkShare();
-    expect(pending?.uri).toBe(second.pending.uri);
+    expect(pending?.uri).toBe(second.pending!.uri);
   });
 });

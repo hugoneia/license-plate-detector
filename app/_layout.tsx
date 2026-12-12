@@ -215,6 +215,25 @@ function RootNavigatorContent({
   // evita trabajo repetido en la ventana de re-emisión.
   const queuedShareKeysRef = useRef<Map<string, number>>(new Map());
   const shownShareRef = useRef<string | null>(null);
+  // URIs de CSV ya resueltos en esta sesión (importados o
+  // descartados): anti-resurrección. La recuperación al volver a
+  // primer plano o una re-emisión tardía podían volver a poner como
+  // pendiente un CSV ya resuelto (carrera con el avance de cola) y
+  // reaparecía su diálogo. La tumba persistente por contenido está
+  // en parking-ok-share-queue; esto cubre la carrera en memoria.
+  const resolvedShareUrisRef = useRef<Set<string>>(new Set());
+  const setPendingIfNotResolved = (
+    pending: PendingParkingOkShare | null
+  ) => {
+    if (pending && resolvedShareUrisRef.current.has(pending.uri)) {
+      console.log(
+        "[LPD][CSV-QUEUE] Pendiente ya resuelto ignorado (anti-resurrección):",
+        pending.uri
+      );
+      return;
+    }
+    setPendingParkingShare((current) => current ?? pending);
+  };
   // Retorno en un atras tras importar por share: con singleTask,
   // LPD vive en su propia tarea y atras recorria la pila JS
   // interna (detalle, pestanas, mapa) sin llegar a OCR. Al
@@ -252,7 +271,6 @@ function RootNavigatorContent({
           shareReturnArmedRef.current = null;
           return false;
         }
-        shareReturnArmedRef.current = null;
         const moveTaskToBack = (
           ShareIntentModule as unknown as {
             moveTaskToBack?: () => boolean;
@@ -261,7 +279,18 @@ function RootNavigatorContent({
         if (typeof moveTaskToBack !== "function") return false;
         try {
           console.log("[LPD][NAV-DIAG] Atras tras importar: moveTaskToBack");
-          return moveTaskToBack() === true;
+          const moved = moveTaskToBack() === true;
+          // Desarmar solo si de verdad se movió la tarea: antes se
+          // desarmaba antes de llamar y, si moveTaskToBack
+          // devolvía false, el retorno se perdía para siempre.
+          if (moved) {
+            shareReturnArmedRef.current = null;
+          } else {
+            console.warn(
+              "[LPD][NAV-DIAG] moveTaskToBack devolvió false; el retorno sigue armado"
+            );
+          }
+          return moved;
         } catch (error) {
           console.error("[LPD][NAV-DIAG] moveTaskToBack fallo", error);
           return false;
@@ -306,14 +335,22 @@ function RootNavigatorContent({
 
     void (async () => {
       try {
-        const { pending, queueLength, deduplicated } =
+        const { pending, queueLength, deduplicated, alreadyResolved } =
           await enqueueParkingOkShare({
             uri: sharedFile.path,
             name: sharedFile.fileName,
           });
+        if (alreadyResolved || !pending) {
+          // Re-emisión tardía de un CSV ya importado/descartado:
+          // ni diálogo ni pendiente.
+          console.log(
+            "[LPD][CSV-QUEUE] CSV ya resuelto; no se muestra diálogo"
+          );
+          return;
+        }
         // Si ya había un CSV en curso, el nuevo espera en cola: no se
         // pisa el diálogo ni se pierde el anterior.
-        setPendingParkingShare((current) => current ?? pending);
+        setPendingIfNotResolved(pending);
         if (queueLength > 1 && !deduplicated) {
           addAlert(
             "CSV recibido y guardado en cola: se procesará tras el anterior",
@@ -342,9 +379,7 @@ function RootNavigatorContent({
   useEffect(() => {
     if (!appIsActive) return;
     void loadPendingParkingOkShare()
-      .then((pending) =>
-        setPendingParkingShare((current) => current ?? pending)
-      )
+      .then((pending) => setPendingIfNotResolved(pending))
       .catch((error) => {
         console.error("[LPD][CSV-QUEUE] No se pudo recuperar la cola", error);
       });
@@ -374,17 +409,34 @@ function RootNavigatorContent({
     // importado. Y el setPending es funcional para no pisar un CSV
     // nuevo encolado mientras se avanzaba.
     const advanceQueue = async (fromUri: string) => {
-      const next = await loadPendingParkingOkShare();
+      const loaded = await loadPendingParkingOkShare();
+      // Anti-resurrección: si la carga devuelve un CSV ya resuelto
+      // en esta sesión (carrera con la recuperación en primer
+      // plano), no se vuelve a mostrar.
+      const next =
+        loaded && resolvedShareUrisRef.current.has(loaded.uri)
+          ? null
+          : loaded;
       shownShareRef.current = null;
       setPendingParkingShare((current) =>
         current && current.uri !== fromUri ? current : next
       );
       if (!next) {
-        shareReturnArmedRef.current = { pathname, at: Date.now() };
+        // Armar con la ruta actual AL RESOLVER (ref en vivo), no
+        // con el pathname capturado al mostrar el diálogo, que en
+        // frío podía ser inestable y desarmaba el retorno al
+        // primer atrás.
+        shareReturnArmedRef.current = {
+          pathname: pathnameRef.current,
+          at: Date.now(),
+        };
       }
     };
 
     const discardPending = async (pending: PendingParkingOkShare) => {
+      // Marcar resuelto antes de limpiar la cola: cualquier
+      // recuperación concurrente ya lo ve como resuelto.
+      resolvedShareUrisRef.current.add(pending.uri);
       await clearPendingParkingOkShare(pending.uri);
       await advanceQueue(pending.uri);
     };
@@ -420,6 +472,7 @@ function RootNavigatorContent({
       // La importación falló: el CSV se conserva en cola (no se
       // limpia en un finally) y se ofrece reintentar o descartar.
       showDialog({
+        id: `csv-reintentar:${pending.uri}`,
         title: "No se pudo importar el CSV",
         cancelable: false,
         message:
@@ -440,6 +493,7 @@ function RootNavigatorContent({
     };
 
     showDialog({
+      id: `csv-recibido:${pendingParkingShare.uri}`,
       title: "CSV recibido",
       cancelable: false,
       message: "Se ha recibido un archivo CSV de Parking OK. ¿Quieres importarlo?",

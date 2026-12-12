@@ -25,6 +25,11 @@ export interface AppDialogButton {
 }
 
 export interface AppDialogConfig {
+  // Identidad opcional: si ya hay un diálogo con el mismo id en la
+  // cola (visible o esperando), showDialog lo ignora. Para el "CSV
+  // recibido" (id = URI del CSV): una re-emisión tardía no debe
+  // apilar un segundo diálogo cuyo backdrop mate los botones.
+  id?: string;
   title: string;
   message: string;
   type?: AppDialogType;
@@ -79,7 +84,19 @@ export function AppDialogProvider({
           ? config.buttons
           : [{ text: "Aceptar" }],
       };
-      setQueue((current) => [...current, normalized]);
+      setQueue((current) => {
+        if (
+          normalized.id &&
+          current.some((queued) => queued.id === normalized.id)
+        ) {
+          console.log(
+            "[LPD][DIALOG] Diálogo duplicado ignorado, id ya en cola:",
+            normalized.id
+          );
+          return current;
+        }
+        return [...current, normalized];
+      });
     },
     []
   );

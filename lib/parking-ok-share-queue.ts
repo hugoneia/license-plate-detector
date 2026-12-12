@@ -7,6 +7,59 @@ import {
 } from "./csv-size-limit";
 
 const PARKING_OK_SHARE_QUEUE_KEY = "parking_ok_shared_csv_queue";
+// Tumbas de CSV ya resueltos (importados o descartados): el intent
+// nativo podía re-emitirse tarde (recreación de la actividad +
+// refresh de AppState) cuando la cola ya estaba vacía, y la
+// deduplicación contra pendientes ya no lo frenaba: se encolaba
+// otra copia y aparecía un diálogo duplicado debajo. La huella
+// incluye el nombre, así que una exportación nueva (nombre con
+// timestamp) no se bloquea; el mismo archivo re-compartido dentro
+// del TTL se trata como re-emisión.
+const PARKING_OK_RESOLVED_KEYS_KEY = "parking_ok_shared_csv_resolved_keys";
+const RESOLVED_KEY_TTL_MS = 5 * 60_000;
+const RESOLVED_KEYS_MAX = 20;
+
+type ResolvedShareKey = { key: string; resolvedAt: number };
+
+async function readResolvedKeys(now: number): Promise<ResolvedShareKey[]> {
+  try {
+    const stored = await AsyncStorage.getItem(PARKING_OK_RESOLVED_KEYS_KEY);
+    if (!stored) return [];
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ResolvedShareKey =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof (item as ResolvedShareKey).key === "string" &&
+        typeof (item as ResolvedShareKey).resolvedAt === "number" &&
+        now - (item as ResolvedShareKey).resolvedAt < RESOLVED_KEY_TTL_MS
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function writeResolvedKeys(keys: ResolvedShareKey[]): Promise<void> {
+  const trimmed = keys.slice(-RESOLVED_KEYS_MAX);
+  if (trimmed.length === 0) {
+    await AsyncStorage.removeItem(PARKING_OK_RESOLVED_KEYS_KEY);
+  } else {
+    await AsyncStorage.setItem(
+      PARKING_OK_RESOLVED_KEYS_KEY,
+      JSON.stringify(trimmed)
+    );
+  }
+}
+
+async function registerResolvedKey(contentKey: string): Promise<void> {
+  const now = Date.now();
+  const keys = (await readResolvedKeys(now)).filter(
+    (item) => item.key !== contentKey
+  );
+  keys.push({ key: contentKey, resolvedAt: now });
+  await writeResolvedKeys(keys);
+}
 
 export type PendingParkingOkShare = {
   uri: string;
@@ -122,9 +175,14 @@ export async function enqueueParkingOkShare(file: {
   uri: string;
   name?: string | null;
 }): Promise<{
-  pending: PendingParkingOkShare;
+  // null si el CSV ya estaba resuelto (tumba): no hay pendiente que
+  // mostrar.
+  pending: PendingParkingOkShare | null;
   queueLength: number;
   deduplicated: boolean;
+  // true si la huella está en las tumbas de resueltos: re-emisión
+  // tardía del intent tras importar/descartar. No mostrar diálogo.
+  alreadyResolved: boolean;
 }> {
   if (!file.uri) {
     throw new Error("El Intent compartido no contiene una URI válida.");
@@ -177,8 +235,8 @@ export async function enqueueParkingOkShare(file: {
     // Mismo CSV ya pendiente (re-emisión del intent en caliente):
     // no se encola otra copia. Dos CSV distintos seguidos tienen
     // huella distinta y se encolan ambos, como hasta ahora. Si el
-    // primero ya se importó/descartó, ya no está en la cola y
-    // compartirlo de nuevo se encola con normalidad.
+    // primero ya se importó/descartó, su huella queda en las
+    // tumbas 5 minutos y una re-emisión tardía no se re-encola.
     if (contentKey) {
       for (const existing of queue) {
         const existingKey =
@@ -189,20 +247,40 @@ export async function enqueueParkingOkShare(file: {
             pending: existing,
             queueLength: queue.length,
             deduplicated: true,
+            alreadyResolved: false,
           };
         }
+      }
+
+      // Re-emisión tardía tras importar/descartar: la cola ya no
+      // tiene el CSV, pero su huella está en las tumbas.
+      const resolvedKeys = await readResolvedKeys(Date.now());
+      if (resolvedKeys.some((item) => item.key === contentKey)) {
+        return {
+          pending: null,
+          queueLength: queue.length,
+          deduplicated: true,
+          alreadyResolved: true,
+        };
       }
     }
 
     queue.push(pending);
     await writeQueue(queue);
-    return { pending, queueLength: queue.length, deduplicated: false };
+    return {
+      pending,
+      queueLength: queue.length,
+      deduplicated: false,
+      alreadyResolved: false,
+    };
   });
 
   if (result.deduplicated) {
     await removeTemporaryFile(localUri);
     console.log(
-      "[LPD][CSV-QUEUE] Intent duplicado ignorado: el mismo CSV ya estaba en cola"
+      result.alreadyResolved
+        ? "[LPD][CSV-QUEUE] Re-emisión tardía ignorada: el CSV ya estaba importado/descartado"
+        : "[LPD][CSV-QUEUE] Intent duplicado ignorado: el mismo CSV ya estaba en cola"
     );
   }
 
@@ -268,7 +346,17 @@ export async function clearPendingParkingOkShare(
     }
 
     const [item] = queue.splice(index, 1);
+    // Tumba dentro de la misma mutación serializada que retira de
+    // la cola: si se registrara después, una re-emisión encolada
+    // entre ambas operaciones no vería ni pendiente ni tumba y se
+    // colaría como CSV nuevo. La huella se calcula antes de
+    // borrar el fichero temporal.
+    const contentKey =
+      item.contentKey ?? (await contentKeyForFile(item.name, item.uri));
     await writeQueue(queue);
+    if (contentKey) {
+      await registerResolvedKey(contentKey);
+    }
     return item;
   });
 

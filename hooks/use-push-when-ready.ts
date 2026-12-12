@@ -363,13 +363,22 @@ export function usePushWhenReady() {
       };
       InteractionManager.runAfterInteractions(start);
       setTimeout(start, INTERACTION_TIMEOUT_MS);
-      // Watchdog: si ningún tick llegó a correr (rAF retenido), el
-      // destino no debe quedar marcado en curso para siempre.
+      // Watchdog total: a los 6 s el destino se libera siempre si
+      // el intento sigue siendo el actual, hayan corrido ticks o
+      // no. Antes solo liberaba si ningún tick había corrido: si
+      // los ticks se cortaban a mitad (rAF/timers retenidos tras
+      // el intent), pendingHref quedaba marcado para siempre y
+      // todo tap posterior al mismo destino se ignoraba como
+      // repetido (botones de mapa muertos). Un intento normal
+      // termina en ~4 s (10 ticks x 400 ms), así que 6 s no lo
+      // corta; y si un tap nuevo lo sustituye, este watchdog no
+      // toca el intento nuevo.
       setTimeout(() => {
-        if (isCurrentAttempt() && ticks === 0) {
+        if (isCurrentAttempt()) {
           console.warn(
-            "[LPD][NAV] Watchdog: ningún tick corrió; se libera el destino",
+            "[LPD][NAV] Watchdog: se libera el destino a los 6 s",
             hrefKey,
+            { ticks, pushes },
           );
           finish();
         }
