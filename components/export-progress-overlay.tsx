@@ -1,5 +1,6 @@
 import {
   ActivityIndicator,
+  Modal,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -13,6 +14,16 @@ import { useColors } from "@/hooks/use-colors";
  * spinner animado con el texto "Exportando..." e intercepta todos
  * los toques para que no se pueda tocar otra cosa ni lanzar una
  * segunda exportación encima. El único control activo es Cancelar.
+ *
+ * Se renderiza en un Modal a pantalla completa (como AppDialogOverlay)
+ * y no como vista absoluta dentro de la pantalla: dentro de
+ * ScreenContainer el oscurecido quedaba recortado por el safe-area y
+ * el padding del contenedor, y el `elevation` necesario para quedar
+ * por encima de los hermanos hacía que Android dibujara la sombra del
+ * propio fondo translúcido, visible a través de él como rectángulos
+ * más oscuros en los laterales. En el Modal el fondo cubre toda la
+ * pantalla (status bar y tab bar incluidas) de forma uniforme y no
+ * necesita elevation ni zIndex.
  *
  * Mientras el selector de destino del sistema está abierto, este
  * overlay queda detrás de él (el cancelar es entonces el del propio
@@ -36,47 +47,53 @@ export function ExportProgressOverlay({
   }
 
   return (
-    <View
-      style={styles.backdrop}
-      pointerEvents="auto"
-      accessibilityRole="alert"
-      accessibilityLabel="Exportación en curso"
-      accessibilityLiveRegion="polite"
+    <Modal
+      visible
+      transparent
+      animationType="fade"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={onCancel}
     >
       <View
-        style={[
-          styles.card,
-          { backgroundColor: colors.background, borderColor: colors.border },
-        ]}
+        style={styles.backdrop}
+        accessibilityRole="alert"
+        accessibilityLabel="Exportación en curso"
+        accessibilityLiveRegion="polite"
       >
-        <ActivityIndicator size="large" color={colors.primary} />
-        <Text style={[styles.label, { color: colors.foreground }]}>
-          {label}
-        </Text>
-        <Text style={[styles.hint, { color: colors.muted }]}>
-          Preparando el archivo CSV. No cierres la aplicación.
-        </Text>
-        <TouchableOpacity
-          onPress={onCancel}
-          accessibilityRole="button"
-          accessibilityLabel="Cancelar exportación"
-          style={[styles.cancelButton, { borderColor: colors.border }]}
-          activeOpacity={0.7}
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: colors.background, borderColor: colors.border },
+          ]}
         >
-          <Text style={[styles.cancelText, { color: colors.foreground }]}>
-            Cancelar
+          <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={[styles.label, { color: colors.foreground }]}>
+            {label}
           </Text>
-        </TouchableOpacity>
+          <Text style={[styles.hint, { color: colors.muted }]}>
+            Preparando el archivo CSV. No cierres la aplicación.
+          </Text>
+          <TouchableOpacity
+            onPress={onCancel}
+            accessibilityRole="button"
+            accessibilityLabel="Cancelar exportación"
+            style={[styles.cancelButton, { borderColor: colors.border }]}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.cancelText, { color: colors.foreground }]}>
+              Cancelar
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
-    </View>
+    </Modal>
   );
 }
 
 const styles = StyleSheet.create({
   backdrop: {
-    ...StyleSheet.absoluteFill,
-    zIndex: 60,
-    elevation: 60,
+    flex: 1,
     backgroundColor: "rgba(0, 0, 0, 0.45)",
     alignItems: "center",
     justifyContent: "center",
