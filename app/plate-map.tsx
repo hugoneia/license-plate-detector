@@ -48,8 +48,8 @@ import {
   toggleHomeLocation,
   type HomeLocation,
 } from "@/lib/home-location-storage";
-import { useAlerts } from "@/hooks/use-alerts";
-import { useAppDialog } from "@/hooks/use-app-dialog";
+import { useAlertActions } from "@/hooks/use-alerts";
+import { useAppDialogActions } from "@/hooks/use-app-dialog";
 import { usePlates } from "@/lib/plate-context";
 import {
   combineParkingOkHistoryEntries,
@@ -76,24 +76,21 @@ type MapLicensePlateEntry = LicensePlateEntry & {
 const cartoApiKey = Constants.expoConfig?.extra?.cartoApiKey || "";
 
 
-// Configuración del catálogo que se inyecta en el JavaScript del mapa.
-// Los valores proceden directamente de constants/parking-types.ts.
-const MAP_PARKING_TYPES = Object.fromEntries(
-  PARKING_TYPE_LIST
-    .filter((type) => type.showInGeneralMap)
-    .map((type) => [
-      type.id,
-      {
-        code: type.code,
-        label: type.label,
-        color: type.color,
-      },
-    ])
+// Tipos que pueden aparecer como marcador, en orden fijo. Al WebView
+// solo viaja el índice numérico de cada marcador (payload compacto);
+// los colores proceden de constants/parking-types.ts. Parking OK no
+// forma parte del mapa general, pero sí de la vista de matrícula.
+const MAP_MARKER_TYPES = [
+  ...PARKING_TYPE_LIST.filter((type) => type.showInGeneralMap),
+  getParkingType("parking_ok"),
+];
+
+const MAP_MARKER_TYPE_INDEX: Record<string, number> = Object.fromEntries(
+  MAP_MARKER_TYPES.map((type, index) => [type.id, index])
 );
 
-const MAP_PARKING_TYPES_JSON = JSON.stringify(MAP_PARKING_TYPES);
-const PARKING_OK_MAP_TYPE_JSON = JSON.stringify(
-  getParkingType("parking_ok")
+const MAP_MARKER_TYPES_JSON = JSON.stringify(
+  MAP_MARKER_TYPES.map((type) => ({ color: type.color }))
 );
 
 // HTML del mapa con Leaflet y MarkerCluster
@@ -157,8 +154,7 @@ const MAP_HTML = `
   <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
 
   <script>
-    const parkingTypeConfig = ${MAP_PARKING_TYPES_JSON};
-    const parkingOkMapType = ${PARKING_OK_MAP_TYPE_JSON};
+    const markerTypeConfig = ${MAP_MARKER_TYPES_JSON};
 
     window.onerror = function(msg, url, lineNo, columnNo, error) {
       if (window.ReactNativeWebView) {
@@ -212,8 +208,20 @@ const MAP_HTML = `
       const markerClusterGroup = L.markerClusterGroup({
         maxClusterRadius: 80,
         chunkedLoading: true,
-        chunkInterval: 100,
-        chunkDelay: 50,
+        // Antes 100/50: un tercio del tiempo de carga era espera
+        // entre chunks. 200/10 termina antes y sigue cediendo el
+        // hilo entre chunks para no bloquear el WebView.
+        chunkInterval: 200,
+        chunkDelay: 10,
+        // map-loaded solo cuando el último chunk está pintado, no
+        // al encolar addLayers: es lo que apaga el overlay de carga.
+        chunkProgress: function(processed, total) {
+          if (total > 0 && processed >= total) {
+            window.ReactNativeWebView.postMessage(
+              JSON.stringify({ type: 'map-loaded' })
+            );
+          }
+        },
 
         iconCreateFunction: function(cluster) {
           const count = cluster.getChildCount();
@@ -276,11 +284,19 @@ const MAP_HTML = `
         if (isClusteringEnabled) {
           markerClusterGroup.addLayers(currentMarkers);
           map.addLayer(markerClusterGroup);
+          if (currentMarkers.length === 0) {
+            window.ReactNativeWebView.postMessage(
+              JSON.stringify({ type: 'map-loaded' })
+            );
+          }
         } else {
           currentMarkers.forEach(function(marker) {
             plainMarkerGroup.addLayer(marker);
           });
           map.addLayer(plainMarkerGroup);
+          window.ReactNativeWebView.postMessage(
+            JSON.stringify({ type: 'map-loaded' })
+          );
         }
 
         // Mantener exactamente centro y zoom.
@@ -457,14 +473,18 @@ const MAP_HTML = `
       // cluster son divIcon y no se ven afectados; conteos y
       // fitBounds no dependen del renderer. tolerance mantiene
       // pulsables los marcadores pequeños (radio 2 a zoom bajo).
+      // padding 0.1 (el de Leaflet por defecto, como el SVG de
+      // antes): con 0.5 el canvas medía el doble en cada eje
+      // (4x píxeles, decenas de MB de bitmap) y se repintaba
+      // entero en cada chunk/zoom, con presión de GPU/memoria.
       const markerCanvasRenderer = L.canvas({
-        padding: 0.5,
+        padding: 0.1,
         tolerance: 8
       });
 
       const exclusionZonesCanvasRenderer = L.canvas({
         pane: "exclusionZonesPane",
-        padding: 0.5
+        padding: 0.1
       });
 
       // Grupo para zonas de exclusión
@@ -520,8 +540,20 @@ const MAP_HTML = `
         return 2;
       }
 
+      // Radio ya aplicado a los marcadores actuales. zoomend se
+      // dispara también tras fitBounds programático; sin esta
+      // guarda cada disparo recorría los miles de marcadores con
+      // setRadius aunque el radio no cambiara.
+      let lastAppliedMarkerRadius = null;
+
       function updateMarkerRadii() {
         const radius = getMarkerRadiusForZoom(map.getZoom());
+
+        if (radius === lastAppliedMarkerRadius) {
+          return;
+        }
+
+        lastAppliedMarkerRadius = radius;
 
         currentMarkers.forEach(function(marker) {
           const isHome = marker.options.isHome === true;
@@ -534,16 +566,48 @@ const MAP_HTML = `
         drawCurrentLocationMarker();
       });
 
-      // Función para actualizar datos del mapa
-      window.updateMapData = function(entries, fitBounds, zones) {
+      // Click compartido por todos los marcadores: sin closure por
+      // marcador capturando el registro completo. Solo viaja el
+      // índice; RN resuelve el detalle desde su copia en memoria.
+      function onMarkerClick(event) {
+        window.ReactNativeWebView.postMessage(
+          JSON.stringify({
+            type: 'marker-click',
+            index: event.target.options.entryIndex
+          })
+        );
+      }
+
+      // Encuadre ligero sin reenviar marcadores (p. ej. "Ver todas"
+      // o volver a la pantalla con los mismos datos ya pintados).
+      window.fitMapBounds = function(bounds) {
+        if (bounds) {
+          map.fitBounds(bounds, { padding: [50, 50] });
+        }
+      };
+
+      // Función para actualizar datos del mapa.
+      // rows: [lat, lng, tipoIndice, esDomicilio, indiceRegistro]
+      // ya validados y con bounds calculados en RN. El encuadre se
+      // aplica ANTES de crear/agrupar marcadores: antes se agrupaba
+      // a zoom global (2) y luego fitBounds obligaba a reagrupar,
+      // repintar y pedir tiles de otra zona; además se veía el
+      // mundo entero un segundo. Ahora el primer pintado ya está
+      // encuadrado a los datos.
+      window.updateMapData = function(rows, fitBounds, zones, bounds) {
         markerClusterGroup.clearLayers();
         plainMarkerGroup.clearLayers();
         currentMarkers = [];
+        lastAppliedMarkerRadius = null;
 
         // Actualizar siempre la capa, incluso cuando no hay zonas.
         window.drawExclusionZones(zones || []);
 
-        if (!entries || entries.length === 0) {
+        if (fitBounds && bounds) {
+          map.fitBounds(bounds, { padding: [50, 50] });
+        }
+
+        if (!rows || rows.length === 0) {
           window.ReactNativeWebView.postMessage(
             JSON.stringify({
               type: 'no-data'
@@ -553,124 +617,60 @@ const MAP_HTML = `
           return;
         }
 
-        let bounds = L.latLngBounds();
-        let hasValidMarkers = false;
+        const markerRadius =
+          getMarkerRadiusForZoom(map.getZoom());
 
-        entries.forEach(function(entry) {
-          let lat;
-          let lng;
+        lastAppliedMarkerRadius = markerRadius;
 
-          // Parsear coordenadas (objeto o string)
-          if (
-            typeof entry.location === 'object' &&
-            entry.location !== null
-          ) {
-            lat = entry.location.latitude;
-            lng = entry.location.longitude;
-          } else if (
-            typeof entry.location === 'string' &&
-            entry.location !== 'NO GPS'
-          ) {
-            const parts = entry.location
-              .split(',')
-              .map(c => parseFloat(c.trim()));
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          const parkingType = markerTypeConfig[row[2]];
 
-            lat = parts[0];
-            lng = parts[1];
+          if (!parkingType) {
+            continue;
           }
 
-          // Validar coordenadas
-          if (
-            !isNaN(lat) &&
-            !isNaN(lng) &&
-            lat >= -90 &&
-            lat <= 90 &&
-            lng >= -180 &&
-            lng <= 180
-          ) {
-            const parkingType =
-              entry.parkingLocation === 'parking_ok'
-                ? parkingOkMapType
-                : parkingTypeConfig[entry.parkingLocation];
+          const isHome = row[3] === 1;
 
-            // Parking OK llega explícitamente desde la vista
-            // específica de matrícula. No forma parte del
-            // catálogo del mapa general.
-            if (!parkingType) {
-              return;
+          const marker = L.circleMarker(
+            [row[0], row[1]],
+            {
+              radius: isHome ? markerRadius + 2 : markerRadius,
+              renderer: markerCanvasRenderer,
+              isHome: isHome,
+              entryIndex: row[4],
+              fillColor: parkingType.color,
+              color: isHome ? (isMapDarkMode ? "#FFFFFF" : "#000000") : parkingType.color,
+              weight: isHome ? 3 : 2,
+              opacity: 0.8,
+              fillOpacity: 0.6
             }
+          );
 
-            hasValidMarkers = true;
-
-            const markerColor = parkingType.color;
-            const isHome =
-              entry.parkingLocation === "parking_ok" &&
-              entry.isHome === true;
-            const markerRadius =
-              getMarkerRadiusForZoom(map.getZoom());
-
-            const marker = L.circleMarker(
-              [lat, lng],
-              {
-                radius: isHome ? markerRadius + 2 : markerRadius,
-                renderer: markerCanvasRenderer,
-                isHome: isHome,
-                fillColor: markerColor,
-                color: isHome ? (isMapDarkMode ? "#FFFFFF" : "#000000") : markerColor,
-                weight: isHome ? 3 : 2,
-                opacity: 0.8,
-                fillOpacity: 0.6
-              }
-            );
-
-            const parkingText =
-              parkingType.label;
-
-
-
-            marker.on('click', function() {
-              window.ReactNativeWebView.postMessage(
-                JSON.stringify({
-                  type: 'marker-click',
-                  entry: entry
-                })
-              );
-            });
-
-            currentMarkers.push(marker);
-            bounds.extend([lat, lng]);
-          }
-        });
+          marker.on('click', onMarkerClick);
+          currentMarkers.push(marker);
+        }
 
         // Añadir los marcadores en un único lote.
-        // MarkerCluster gestiona la carga progresiva para evitar
-        // bloquear el WebView cuando hay muchos registros.
+        // MarkerCluster gestiona la carga progresiva (chunkedLoading)
+        // y avisa con map-loaded al terminar el último chunk. Sin
+        // clustering o con pocos marcadores el pintado es síncrono
+        // y se avisa aquí.
         if (isClusteringEnabled) {
           markerClusterGroup.addLayers(currentMarkers);
+          if (currentMarkers.length <= 1000) {
+            window.ReactNativeWebView.postMessage(
+              JSON.stringify({ type: 'map-loaded' })
+            );
+          }
         } else {
           currentMarkers.forEach(function(marker) {
             plainMarkerGroup.addLayer(marker);
           });
+          window.ReactNativeWebView.postMessage(
+            JSON.stringify({ type: 'map-loaded' })
+          );
         }
-
-        if (hasValidMarkers) {
-          if (fitBounds) {
-            map.fitBounds(
-              bounds,
-              {
-                padding: [50, 50]
-              }
-            );
-          }
-
-          updateMarkerRadii();
-        }
-
-        window.ReactNativeWebView.postMessage(
-          JSON.stringify({
-            type: 'map-loaded'
-          })
-        );
       };
 
       // Notificar que el mapa está listo
@@ -699,7 +699,7 @@ const MAP_HTML = `
 
 
 export default function PlateMapScreen() {
-  const { plates } = usePlates();
+  const { plates, isLoading: platesLoading } = usePlates();
   const [searchPlate, setSearchPlate] = useState("");
   const [isValidPlate, setIsValidPlate] = useState(false);
 
@@ -743,6 +743,13 @@ export default function PlateMapScreen() {
   const [mapReady, setMapReady] =
     useState(false);
 
+  // Overlay "Cargando mapa…" hasta que el WebView confirma el
+  // pintado (map-loaded/no-data). Cubre la vista global inicial y
+  // la primera carga tras instalar (CDN/tiles sin caché, datos aún
+  // cargando) en vez de mostrar un mapa vacío o a medio pintar.
+  const [mapLoading, setMapLoading] =
+    useState(true);
+
   const [currentGpsLocation, setCurrentGpsLocation] =
     useState<{ latitude: number; longitude: number } | null>(null);
 
@@ -750,6 +757,28 @@ export default function PlateMapScreen() {
     useState<string[]>([]);
 
   const webViewRef = useRef<WebView>(null);
+  // Firma del último payload inyectado: si los datos no cambian no
+  // se reinyectan miles de marcadores (loadMapData toca varios
+  // estados seguidos y cada uno disparaba una inyección completa).
+  const lastInjectedSignatureRef = useRef<string | null>(null);
+  // Firma cuyo pintado ya confirmó el WebView.
+  const paintedSignatureRef = useRef<string | null>(null);
+  // Registros completos alineados con el índice que envía el
+  // WebView al pulsar un marcador.
+  const mapEntriesRef = useRef<MapLicensePlateEntry[]>([]);
+  const markerCountRef = useRef(0);
+  const firstPaintDoneRef = useRef(false);
+  // loadMapData ha terminado al menos una vez: hasta entonces un
+  // map-loaded/no-data es provisional (datos aún sin cargar) y no
+  // debe apagar el overlay enseñando la vista global.
+  const mapDataLoadedRef = useRef(false);
+  const platesLoadingRef = useRef(platesLoading);
+  platesLoadingRef.current = platesLoading;
+  // Último valor enviado al WebView (sus valores por defecto al
+  // crear el mapa) para no reenviar clustering/tema sin cambio:
+  // reenviar clustering limpia y reagrupa todos los marcadores.
+  const lastSentClusteringRef = useRef(true);
+  const lastSentDarkModeRef = useRef(false);
   const searchInputRef = useRef<TextInput>(null);
   const mapNetworkErrorShownRef = useRef(false);
 
@@ -760,6 +789,20 @@ export default function PlateMapScreen() {
     useState(0);
 
   const lastAppliedFitBoundsRequestRef = useRef(0);
+
+  // Red de seguridad: si el WebView no confirma (sin red para el
+  // CDN de Leaflet, error JS), el overlay no debe quedarse fijo.
+  useEffect(() => {
+    if (!mapLoading) {
+      return;
+    }
+
+    const timeout = setTimeout(() => {
+      setMapLoading(false);
+    }, 20000);
+
+    return () => clearTimeout(timeout);
+  }, [mapLoading]);
 
   const requestFitBounds = useCallback(() => {
     setFitBoundsRequest((value) => value + 1);
@@ -794,8 +837,8 @@ export default function PlateMapScreen() {
     : params.plate;
   const colors = useColors();
   const { anonymizePlate } = usePlateAnonymization();
-  const { addAlert } = useAlerts();
-  const { showDialog } = useAppDialog();
+  const { addAlert } = useAlertActions();
+  const { showDialog } = useAppDialogActions();
   const insets = useSafeAreaInsets();
 
   useEffect(() => {
@@ -849,9 +892,22 @@ export default function PlateMapScreen() {
     loadMapPreferences();
   }, []);
 
+  // Clustering y tema en efectos separados y solo si cambian:
+  // antes, cambiar solo el tema reenviaba setMapClustering, que
+  // limpia y reagrupa los miles de marcadores otra vez.
   useEffect(() => {
-    if (!webViewReady || !webViewRef.current) {
+    if (
+      !webViewReady ||
+      !webViewRef.current ||
+      lastSentClusteringRef.current === isMapClusteringEnabled
+    ) {
       return;
+    }
+
+    lastSentClusteringRef.current = isMapClusteringEnabled;
+
+    if (markerCountRef.current > 500) {
+      setMapLoading(true);
     }
 
     webViewRef.current.injectJavaScript(`
@@ -859,6 +915,25 @@ export default function PlateMapScreen() {
         window.setMapClustering(${isMapClusteringEnabled});
       }
 
+      true;
+    `);
+  }, [
+    webViewReady,
+    isMapClusteringEnabled,
+  ]);
+
+  useEffect(() => {
+    if (
+      !webViewReady ||
+      !webViewRef.current ||
+      lastSentDarkModeRef.current === isMapDarkMode
+    ) {
+      return;
+    }
+
+    lastSentDarkModeRef.current = isMapDarkMode;
+
+    webViewRef.current.injectJavaScript(`
       if (window.setMapTheme) {
         window.setMapTheme(${isMapDarkMode});
       }
@@ -867,7 +942,6 @@ export default function PlateMapScreen() {
     `);
   }, [
     webViewReady,
-    isMapClusteringEnabled,
     isMapDarkMode,
   ]);
 
@@ -1105,9 +1179,6 @@ export default function PlateMapScreen() {
   const loadMapData = useCallback(
     async () => {
       try {
-        // Cargar zonas de exclusión primero
-        await loadExclusionZones();
-
         // PlateDataProvider is the single UI source of truth. It loads the
         // storage representation and exposes plain-text plates when LOPD is
         // enabled, so the map must not read encrypted AsyncStorage directly.
@@ -1115,8 +1186,24 @@ export default function PlateMapScreen() {
 
         setAllEntries(entries);
 
-        const loadedParkingOkEntries =
-          await loadParkingOkEntries();
+        // Cargas independientes en paralelo: en serie, cada espera
+        // (zonas, Parking OK, domicilios, filtro) retrasaba el
+        // primer pintado con el mapa ya visible en vista global.
+        const [
+          loadedParkingOkEntries,
+          specialOptionsVisible,
+          homeResult,
+          storedDateFilter,
+        ] = await Promise.all([
+          loadParkingOkEntries(),
+          loadSpecialOptionsVisible(),
+          loadHomeLocations().then(
+            (value) => ({ ok: true as const, value }),
+            (error) => ({ ok: false as const, error })
+          ),
+          loadHistoryDateFilterRaw(),
+          loadExclusionZones(),
+        ]);
 
         setParkingOkEntries(
           loadedParkingOkEntries
@@ -1124,17 +1211,17 @@ export default function PlateMapScreen() {
 
         let loadedHomeLocations: HomeLocation[] = [];
 
-        setSpecialOptionsEnabled(await loadSpecialOptionsVisible());
+        setSpecialOptionsEnabled(specialOptionsVisible);
 
-        try {
-          loadedHomeLocations = await loadHomeLocations();
+        if (homeResult.ok) {
+          loadedHomeLocations = homeResult.value;
           setHomeLocations(loadedHomeLocations);
-        } catch (homeError) {
+        } else {
           setHomeLocations([]);
 
           console.error(
             "Error loading home locations:",
-            homeError
+            homeResult.error
           );
 
           showDialog({
@@ -1144,8 +1231,7 @@ export default function PlateMapScreen() {
         }
 
         // Actualizar el indicador del filtro de fechas cada vez
-        // que el mapa recupera el foco.
-        const storedDateFilter = await loadHistoryDateFilterRaw();
+        // que el mapa recupera el foco (ya leído en paralelo).
 
         if (storedDateFilter) {
           const parsedDateFilter =
@@ -1264,7 +1350,10 @@ export default function PlateMapScreen() {
             );
           }
         }
+        mapDataLoadedRef.current = true;
       } catch (error) {
+        mapDataLoadedRef.current = true;
+
         console.error(
           "Error loading map data:",
           error
@@ -1664,7 +1753,126 @@ export default function PlateMapScreen() {
     router,
   ]);
 
-  const syncMapToWebView = useCallback(() => {
+  // Registros que debe mostrar el mapa ahora mismo.
+  const dataToSend = useMemo<MapLicensePlateEntry[]>(() => {
+    if (selectedPlateParam) {
+      return getVisiblePlateMapEntries(
+        selectedPlateParam,
+        showParkingOk
+      );
+    }
+
+    return filteredEntries;
+  }, [
+    selectedPlateParam,
+    showParkingOk,
+    filteredEntries,
+    getVisiblePlateMapEntries,
+  ]);
+
+  // Payload compacto para el WebView: una fila numérica por
+  // marcador [lat, lng, tipo, domicilio, índice] y bounds ya
+  // calculados, en vez de los registros completos (id, matrícula,
+  // timestamps, confianza…: ~2 MB con 8.751 registros frente a
+  // ~0,27 MB). Mismos marcadores visibles: se descartan igual que
+  // antes los sin GPS válido y los tipos fuera del mapa general
+  // (sin_definir), y el detalle se resuelve en RN por índice.
+  const mapPayload = useMemo(() => {
+    const rows: number[][] = [];
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+
+    dataToSend.forEach((entry, index) => {
+      const typeIndex =
+        MAP_MARKER_TYPE_INDEX[entry.parkingLocation ?? ""];
+
+      if (typeIndex === undefined) {
+        return;
+      }
+
+      let lat: number | undefined;
+      let lng: number | undefined;
+
+      if (
+        typeof entry.location === "object" &&
+        entry.location !== null
+      ) {
+        lat = entry.location.latitude;
+        lng = entry.location.longitude;
+      } else if (
+        // Ubicaciones heredadas pueden venir como texto "lat,lng"
+        // aunque el tipo actual solo admite objeto o "NO GPS".
+        typeof (entry.location as unknown) === "string" &&
+        entry.location !== "NO GPS"
+      ) {
+        const parts = (entry.location as unknown as string)
+          .split(",")
+          .map((part: string) => parseFloat(part.trim()));
+
+        lat = parts[0];
+        lng = parts[1];
+      }
+
+      if (
+        lat === undefined ||
+        lng === undefined ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return;
+      }
+
+      // 6 decimales (~0,1 m): posición visible idéntica.
+      const roundedLat = Math.round(lat * 1e6) / 1e6;
+      const roundedLng = Math.round(lng * 1e6) / 1e6;
+      const isHome =
+        entry.parkingLocation === "parking_ok" &&
+        entry.isHome === true;
+
+      rows.push([
+        roundedLat,
+        roundedLng,
+        typeIndex,
+        isHome ? 1 : 0,
+        index,
+      ]);
+
+      if (roundedLat < minLat) minLat = roundedLat;
+      if (roundedLat > maxLat) maxLat = roundedLat;
+      if (roundedLng < minLng) minLng = roundedLng;
+      if (roundedLng > maxLng) maxLng = roundedLng;
+    });
+
+    const activeZones = exclusionZonesConfig.masterEnabled
+      ? exclusionZonesConfig.zones.filter((z) => z.enabled)
+      : [];
+
+    const rowsJson = JSON.stringify(rows);
+    const zonesJson = JSON.stringify(activeZones);
+    const boundsJson =
+      rows.length > 0
+        ? JSON.stringify([
+            [minLat, minLng],
+            [maxLat, maxLng],
+          ])
+        : "null";
+
+    return {
+      rowsJson,
+      zonesJson,
+      boundsJson,
+      markerCount: rows.length,
+      signature: rowsJson + "|" + zonesJson,
+    };
+  }, [dataToSend, exclusionZonesConfig]);
+
+  useEffect(() => {
     if (
       !mapReady ||
       !webViewReady ||
@@ -1673,56 +1881,71 @@ export default function PlateMapScreen() {
       return;
     }
 
-    let dataToSend: MapLicensePlateEntry[];
-
-    if (selectedPlateParam) {
-      dataToSend =
-        getVisiblePlateMapEntries(
-          selectedPlateParam,
-          showParkingOk
-        );
-    } else {
-      dataToSend = filteredEntries;
-    }
-
     const fitBounds =
       fitBoundsRequest >
       lastAppliedFitBoundsRequestRef.current;
+
+    // Sin cambios de datos no se reinyecta nada: loadMapData toca
+    // varios estados seguidos y antes cada uno reenviaba los miles
+    // de registros, limpiando y reagrupando el mapa 3-4 veces por
+    // visita. Si solo se pidió encuadre, basta fitMapBounds.
+    if (mapPayload.signature === lastInjectedSignatureRef.current) {
+      // Ya pintado y confirmado: no dejar el overlay esperando un
+      // map-loaded que no volverá (p. ej. 0 registros tras cargar).
+      if (
+        paintedSignatureRef.current === mapPayload.signature &&
+        !platesLoading &&
+        mapDataLoadedRef.current
+      ) {
+        firstPaintDoneRef.current = true;
+        setMapLoading(false);
+      }
+
+      if (fitBounds) {
+        lastAppliedFitBoundsRequestRef.current =
+          fitBoundsRequest;
+
+        webViewRef.current.injectJavaScript(
+          `if (window.fitMapBounds) {
+            window.fitMapBounds(${mapPayload.boundsJson});
+          }
+          true;`
+        );
+      }
+
+      return;
+    }
 
     if (fitBounds) {
       lastAppliedFitBoundsRequestRef.current =
         fitBoundsRequest;
     }
 
-    const activeZones = exclusionZonesConfig.masterEnabled
-      ? exclusionZonesConfig.zones.filter((z) => z.enabled)
-      : [];
+    lastInjectedSignatureRef.current = mapPayload.signature;
+    mapEntriesRef.current = dataToSend;
+    markerCountRef.current = mapPayload.markerCount;
+
+    // Overlay solo cuando el pintado puede tardar (primera vez o
+    // miles de marcadores); búsquedas pequeñas son instantáneas y
+    // un overlay parpadeante sería peor.
+    if (
+      !firstPaintDoneRef.current ||
+      mapPayload.markerCount > 500
+    ) {
+      setMapLoading(true);
+    }
 
     webViewRef.current.injectJavaScript(
-      `window.updateMapData(${JSON.stringify(
-        dataToSend.map((entry) => ({
-          ...entry,
-          displayLicensePlate: anonymizePlate(entry.licensePlate),
-        }))
-      )}, ${fitBounds}, ${JSON.stringify(
-        activeZones
-      )}); true;`
+      `window.updateMapData(${mapPayload.rowsJson}, ${fitBounds}, ${mapPayload.zonesJson}, ${mapPayload.boundsJson}); true;`
     );
   }, [
     mapReady,
     webViewReady,
-    selectedPlateParam,
-    showParkingOk,
-    filteredEntries,
+    mapPayload,
+    dataToSend,
     fitBoundsRequest,
-    getVisiblePlateMapEntries,
-    exclusionZonesConfig,
-    anonymizePlate,
+    platesLoading,
   ]);
-
-  useEffect(() => {
-    syncMapToWebView();
-  }, [syncMapToWebView]);
 
   function openParkingOkGpsEditor() {
     if (
@@ -2175,11 +2398,22 @@ export default function PlateMapScreen() {
         originWhitelist={["*"]}
         javaScriptEnabled={true}
         domStorageEnabled={true}
-        startInLoadingState={true}
-        androidLayerType="hardware"
+        startInLoadingState={false}
+        // Sin androidLayerType="hardware": forzar una capa hardware
+        // para todo el WebView (tiles + canvas + clusters) presiona
+        // la GPU y puede corromper texturas (letras/iconos) bajo
+        // carga; el WebView ya compone por hardware por su cuenta.
         onLoadStart={() => {
           setWebViewReady(false);
           setMapReady(false);
+          // WebView nuevo = mapa vacío: hay que reinyectar datos y
+          // reenviar preferencias aunque no hayan cambiado en RN.
+          lastInjectedSignatureRef.current = null;
+          paintedSignatureRef.current = null;
+          lastSentClusteringRef.current = true;
+          lastSentDarkModeRef.current = false;
+          firstPaintDoneRef.current = false;
+          setMapLoading(true);
         }}
         onLoad={() => {
           setWebViewReady(true);
@@ -2245,21 +2479,34 @@ export default function PlateMapScreen() {
             } else if (
               data.type === "marker-click"
             ) {
-              setDetailModal(
-                data.entry
-              );
+              const entry =
+                mapEntriesRef.current[data.index];
+
+              if (entry) {
+                setDetailModal(entry);
+              }
             } else if (
               data.type === "map-ready"
             ) {
               setMapReady(true);
             } else if (
-              data.type === "map-loaded"
-            ) {
-              if (__DEV__) console.log("Mapa cargado");
-            } else if (
+              data.type === "map-loaded" ||
               data.type === "no-data"
             ) {
-              if (__DEV__) console.log("Sin datos en el mapa");
+              // Si las matrículas aún cargan (primera instalación /
+              // migración), un no-data provisional no debe apagar
+              // el overlay: los datos reales vienen detrás.
+              paintedSignatureRef.current =
+                lastInjectedSignatureRef.current;
+
+              if (
+                !platesLoadingRef.current &&
+                mapDataLoadedRef.current &&
+                lastInjectedSignatureRef.current !== null
+              ) {
+                firstPaintDoneRef.current = true;
+                setMapLoading(false);
+              }
             }
           } catch (e) {
             console.error(
@@ -2269,6 +2516,38 @@ export default function PlateMapScreen() {
           }
         }}
         />
+
+        {/* Overlay de carga hasta que el WebView confirma el
+            pintado de los marcadores. */}
+        {mapLoading && (
+          <View
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: colors.background,
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 12,
+              zIndex: 30,
+            }}
+          >
+            <ActivityIndicator
+              size="large"
+              color={colors.primary}
+            />
+            <Text
+              style={{
+                fontSize: 15,
+                color: colors.foreground,
+              }}
+            >
+              Cargando mapa…
+            </Text>
+          </View>
+        )}
 
         {/* Botón Parking OK */}
         {isPlateView &&
