@@ -67,7 +67,9 @@ export function AppDialogOverlay({
       transparent
       animationType="fade"
       statusBarTranslucent
-      onRequestClose={onClose}
+      onRequestClose={
+        dialog.cancelable === false ? () => {} : onClose
+      }
     >
       <View style={styles.backdrop}>
         <View

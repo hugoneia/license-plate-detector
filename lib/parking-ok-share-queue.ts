@@ -12,7 +12,45 @@ export type PendingParkingOkShare = {
   uri: string;
   name: string;
   createdAt: number;
+  // Huella del contenido (nombre + tamaño + hash no criptográfico).
+  // En caliente, el mismo ACTION_SEND puede emitirse 2-3 veces
+  // (OnNewIntent + refresh de AppState de expo-share-intent + reenvío
+  // a la tarea original): sin esto cada emisión encolaba una copia y
+  // el diálogo "CSV recibido" reaparecía duplicado/triplicado tras
+  // importar. Las entradas de versiones anteriores no lo traen.
+  contentKey?: string;
 };
+
+/**
+ * Huella de contenido para deduplicar emisiones del mismo intent.
+ * FNV-1a sobre el texto: no es uso criptográfico, solo distinguir
+ * "el mismo CSV otra vez" de "otro CSV distinto en cola".
+ */
+export function parkingOkShareContentKey(
+  name: string,
+  csvText: string
+): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < csvText.length; index += 1) {
+    hash ^= csvText.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${name}|${csvText.length}|${(hash >>> 0).toString(16)}`;
+}
+
+async function contentKeyForFile(
+  name: string,
+  uri: string
+): Promise<string | null> {
+  try {
+    const csvText = await readCsvTextWithLimit(uri);
+    return parkingOkShareContentKey(name, csvText);
+  } catch {
+    // Si no se puede leer para la huella, no se deduplica: se
+    // encola como hasta ahora y la importación dará el error real.
+    return null;
+  }
+}
 
 // Mutaciones de la cola serializadas: encolar un CSV nuevo mientras
 // se importa/descarta el anterior no debe pisar la lista guardada.
@@ -83,7 +121,11 @@ async function writeQueue(queue: PendingParkingOkShare[]): Promise<void> {
 export async function enqueueParkingOkShare(file: {
   uri: string;
   name?: string | null;
-}): Promise<{ pending: PendingParkingOkShare; queueLength: number }> {
+}): Promise<{
+  pending: PendingParkingOkShare;
+  queueLength: number;
+  deduplicated: boolean;
+}> {
   if (!file.uri) {
     throw new Error("El Intent compartido no contiene una URI válida.");
   }
@@ -119,20 +161,52 @@ export async function enqueueParkingOkShare(file: {
     await FileSystem.writeAsStringAsync(localUri, csvText);
   }
 
+  const name = file.name?.trim() || "parking-ok-compartido.csv";
+  const contentKey = await contentKeyForFile(name, localUri);
+
   const pending: PendingParkingOkShare = {
     uri: localUri,
-    name: file.name?.trim() || "parking-ok-compartido.csv",
+    name,
     createdAt: Date.now(),
+    ...(contentKey ? { contentKey } : {}),
   };
 
-  const queueLength = await enqueueMutation(async () => {
+  const result = await enqueueMutation(async () => {
     const queue = await readQueue();
+
+    // Mismo CSV ya pendiente (re-emisión del intent en caliente):
+    // no se encola otra copia. Dos CSV distintos seguidos tienen
+    // huella distinta y se encolan ambos, como hasta ahora. Si el
+    // primero ya se importó/descartó, ya no está en la cola y
+    // compartirlo de nuevo se encola con normalidad.
+    if (contentKey) {
+      for (const existing of queue) {
+        const existingKey =
+          existing.contentKey ??
+          (await contentKeyForFile(existing.name, existing.uri));
+        if (existingKey === contentKey) {
+          return {
+            pending: existing,
+            queueLength: queue.length,
+            deduplicated: true,
+          };
+        }
+      }
+    }
+
     queue.push(pending);
     await writeQueue(queue);
-    return queue.length;
+    return { pending, queueLength: queue.length, deduplicated: false };
   });
 
-  return { pending, queueLength };
+  if (result.deduplicated) {
+    await removeTemporaryFile(localUri);
+    console.log(
+      "[LPD][CSV-QUEUE] Intent duplicado ignorado: el mismo CSV ya estaba en cola"
+    );
+  }
+
+  return result;
 }
 
 /**

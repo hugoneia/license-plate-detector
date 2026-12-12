@@ -113,7 +113,27 @@ export function decideNextAction(input: {
 }): NextAction {
   const { reading, expected, startPathname, containerReady, pushes, ticks } =
     input;
-  if (isFocusedOnExpectedRoute(reading, expected)) return "done";
+  // "Ya enfocado" solo cuenta tras haber empujado, o si el tap ya
+  // partía de la ruta esperada. Antes de empujar, viniendo de otra
+  // ruta, una lectura que dice "plate-map enfocado" es obsoleta
+  // (tras un intent en caliente el pathname suscrito puede seguir
+  // diciendo la ruta anterior a importar): el botón de mapa era
+  // visible y pulsable, luego el usuario NO estaba en el mapa, y
+  // darlo por hecho dejaba los botones de mapa muertos sin empujar
+  // nunca. En ese caso se empuja igualmente.
+  if (
+    isFocusedOnExpectedRoute(reading, expected) &&
+    (pushes > 0 || startPathname === expected.pathname)
+  ) {
+    return "done";
+  }
+  if (isFocusedOnExpectedRoute(reading, expected) && pushes === 0) {
+    // Lectura obsoleta (ver arriba): empujar, sin pasar por el
+    // abort de "pathname cambió", que la confundiría con un cambio
+    // de ruta del usuario.
+    if (ticks >= MAX_TICKS) return "give-up";
+    return containerReady ? "push" : "wait";
+  }
   if (
     reading.pathname !== null &&
     startPathname !== null &&
@@ -173,7 +193,10 @@ export function usePushWhenReady() {
 
       const attempt = ++navigationAttemptRef.current;
       pendingHrefKeyRef.current = hrefKey;
-      const startPathname = pathnameRef.current ?? null;
+      // Mutable: si la primera lectura difiere del pathname capturado
+      // en el tap (foto obsoleta tras el intent), se re-baselinea en
+      // vez de abortar el push sin haber empujado.
+      let startPathname = pathnameRef.current ?? null;
       let pushes = 0;
       let ticks = 0;
 
@@ -270,6 +293,18 @@ export function usePushWhenReady() {
             finish();
             return;
           case "abort":
+            if (pushes === 0 && reading.pathname !== null) {
+              // Aún no se ha empujado: el pathname de partida era una
+              // foto obsoleta (intent en caliente), no un cambio del
+              // usuario. Se re-baselinea y se sigue en el próximo tick.
+              console.warn(
+                "[LPD][NAV] Pathname de partida obsoleto; se re-baselinea a",
+                reading.pathname,
+              );
+              startPathname = reading.pathname;
+              setTimeout(tick, VERIFY_INTERVAL_MS);
+              return;
+            }
             console.warn(
               "[LPD][NAV] Pathname cambió a otra ruta; se abandona el push a",
               expected.pathname,

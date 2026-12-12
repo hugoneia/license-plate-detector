@@ -75,6 +75,42 @@ describe("parking-ok-share-queue", () => {
     expect(mocks.files.has(second.pending.uri)).toBe(true);
   });
 
+  it("el mismo CSV emitido otra vez en caliente no se encola duplicado", async () => {
+    mocks.files.set("content://a.csv", "1234BCD,1,2");
+    mocks.files.set("content://a-otra-vez.csv", "1234BCD,1,2");
+
+    const first = await enqueueParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok.csv",
+    });
+    // Segunda y tercera emisión del mismo intent (OnNewIntent +
+    // refresh AppState): mismo contenido, otra URI de origen.
+    const second = await enqueueParkingOkShare({
+      uri: "content://a-otra-vez.csv",
+      name: "parking-ok.csv",
+    });
+    const third = await enqueueParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok.csv",
+    });
+
+    expect(first.deduplicated).toBe(false);
+    expect(second.deduplicated).toBe(true);
+    expect(third.deduplicated).toBe(true);
+    expect(second.queueLength).toBe(1);
+    expect(second.pending.uri).toBe(first.pending.uri);
+
+    // Tras importar/descartar el primero, compartirlo de nuevo sí
+    // se encola: la deduplicación solo colapsa pendientes.
+    await clearPendingParkingOkShare(first.pending.uri);
+    const again = await enqueueParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok.csv",
+    });
+    expect(again.deduplicated).toBe(false);
+    expect(again.queueLength).toBe(1);
+  });
+
   it("lee el formato anterior de un solo objeto", async () => {
     mocks.files.set("file:///cache/viejo.csv", "csv");
     mocks.storage.set(

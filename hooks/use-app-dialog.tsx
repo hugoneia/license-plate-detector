@@ -30,6 +30,11 @@ export interface AppDialogConfig {
   type?: AppDialogType;
   icon?: string;
   buttons?: AppDialogButton[];
+  // false: el botón atrás de Android no cierra el diálogo; hay que
+  // elegir una opción. Para el "CSV recibido": atrás lo cerraba sin
+  // importar ni descartar y el CSV quedaba en cola sin diálogo hasta
+  // reiniciar, con la interfaz bloqueada por copias posteriores.
+  cancelable?: boolean;
 }
 
 interface AppDialogContextValue {
@@ -57,23 +62,30 @@ export function AppDialogProvider({
 }: {
   children: React.ReactNode;
 }) {
-  const [dialog, setDialog] =
-    useState<AppDialogConfig | null>(null);
+  // Cola FIFO real: antes showDialog SUSTITUÍA el diálogo visible,
+  // pese a que el código de arranque/importación asume que los
+  // diálogos se muestran en orden. Un aviso podía pisar el
+  // "CSV recibido" (o al revés) y el diálogo pisado se perdía con
+  // su acción pendiente. Ahora cada diálogo espera su turno y
+  // closeDialog pasa al siguiente.
+  const [queue, setQueue] = useState<AppDialogConfig[]>([]);
+  const dialog = queue[0] ?? null;
 
   const showDialog = useCallback(
     (config: AppDialogConfig) => {
-      setDialog({
+      const normalized = {
         ...config,
         buttons: config.buttons?.length
           ? config.buttons
           : [{ text: "Aceptar" }],
-      });
+      };
+      setQueue((current) => [...current, normalized]);
     },
     []
   );
 
   const closeDialog = useCallback(() => {
-    setDialog(null);
+    setQueue((current) => current.slice(1));
   }, []);
 
   const actions = useMemo(

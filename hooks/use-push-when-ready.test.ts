@@ -104,6 +104,24 @@ describe("decideNextAction", () => {
     ).toBe("done");
   });
 
+  it("antes de empujar, 'ya en el mapa' viniendo de otra ruta es lectura obsoleta: empuja", () => {
+    // Tras importar en caliente el pathname puede seguir diciendo
+    // /plate-map de una visita anterior aunque el botón de mapa sea
+    // visible en HISTORIAL: darlo por hecho dejaba el botón muerto.
+    expect(decideNextAction({ ...base, reading: ON_MAP, pushes: 0 })).toBe(
+      "push",
+    );
+    // Si el tap ya partía del mapa, sí es done sin empujar.
+    expect(
+      decideNextAction({
+        ...base,
+        reading: ON_MAP,
+        startPathname: "/plate-map",
+        pushes: 0,
+      }),
+    ).toBe("done");
+  });
+
   it("reintenta si el push fue descartado y sigue en la ruta de partida", () => {
     expect(
       decideNextAction({ ...base, reading: ON_HISTORY, pushes: 1, ticks: 2 }),

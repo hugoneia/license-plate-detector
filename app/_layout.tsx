@@ -200,7 +200,15 @@ function RootNavigatorContent({
       });
     }
   }, [startupWarnings, showDialog]);
-  const queuedShareRef = useRef<string | null>(null);
+  // Claves de intents ya encolados, con caducidad: en caliente el
+  // mismo ACTION_SEND puede emitirse varias veces (OnNewIntent +
+  // refresh al pasar a active + reenvío a la tarea original) y cada
+  // emisión re-ejecuta el efecto de abajo. Una sola clave guardada
+  // para siempre además bloqueaba compartir legítimamente el mismo
+  // archivo otra vez en la misma sesión. La deduplicación de fondo
+  // es por contenido en la cola (parking-ok-share-queue); esto solo
+  // evita trabajo repetido en la ventana de re-emisión.
+  const queuedShareKeysRef = useRef<Map<string, number>>(new Map());
   const shownShareRef = useRef<string | null>(null);
 
   // El Intent se materializa en almacenamiento temporal inmediatamente. Este
@@ -221,29 +229,40 @@ function RootNavigatorContent({
     }
 
     const key = `${sharedFile.path}:${sharedFile.fileName ?? ""}`;
-    if (queuedShareRef.current === key) return;
-    queuedShareRef.current = key;
+    const now = Date.now();
+    for (const [seenKey, seenAt] of queuedShareKeysRef.current) {
+      if (now - seenAt > 30_000) queuedShareKeysRef.current.delete(seenKey);
+    }
+    // Limpiar el intent de la librería YA, antes de cualquier await:
+    // antes se hacía tras encolar y en esa ventana un refresh de
+    // AppState podía re-emitir el mismo CSV y encolarlo duplicado.
+    resetShareIntent();
+    if (queuedShareKeysRef.current.has(key)) {
+      console.log("[LPD][CSV-QUEUE] Emisión repetida del intent ignorada");
+      return;
+    }
+    queuedShareKeysRef.current.set(key, now);
+    console.log("[LPD][CSV-QUEUE] Intent recibido, encolando CSV");
 
     void (async () => {
       try {
-        const { pending, queueLength } = await enqueueParkingOkShare({
-          uri: sharedFile.path,
-          name: sharedFile.fileName,
-        });
+        const { pending, queueLength, deduplicated } =
+          await enqueueParkingOkShare({
+            uri: sharedFile.path,
+            name: sharedFile.fileName,
+          });
         // Si ya había un CSV en curso, el nuevo espera en cola: no se
         // pisa el diálogo ni se pierde el anterior.
         setPendingParkingShare((current) => current ?? pending);
-        if (queueLength > 1) {
+        if (queueLength > 1 && !deduplicated) {
           addAlert(
             "CSV recibido y guardado en cola: se procesará tras el anterior",
             "info"
           );
         }
-        resetShareIntent();
         if (__DEV__) console.log("[LPD][CSV-QUEUE] CSV copiado a almacenamiento temporal");
       } catch (error) {
-        queuedShareRef.current = null;
-        resetShareIntent();
+        queuedShareKeysRef.current.delete(key);
         console.error("[LPD][CSV-QUEUE] No se pudo guardar el CSV temporal", error);
         addAlert(
           error instanceof Error &&
@@ -256,8 +275,12 @@ function RootNavigatorContent({
     })();
   }, [isReady, hasShareIntent, shareIntent.files, resetShareIntent, addAlert]);
 
-  // Recuperar una cola creada antes de un cierre, remount o bloqueo.
+  // Recuperar una cola creada antes de un cierre, remount o bloqueo,
+  // y también al volver a primer plano: una entrada que quedara sin
+  // diálogo (carrera al avanzar la cola, diálogo perdido) no debe
+  // esperar a reiniciar la app para reaparecer.
   useEffect(() => {
+    if (!appIsActive) return;
     void loadPendingParkingOkShare()
       .then((pending) =>
         setPendingParkingShare((current) => current ?? pending)
@@ -265,7 +288,7 @@ function RootNavigatorContent({
       .catch((error) => {
         console.error("[LPD][CSV-QUEUE] No se pudo recuperar la cola", error);
       });
-  }, []);
+  }, [appIsActive]);
 
   useEffect(() => {
     if (
@@ -284,15 +307,23 @@ function RootNavigatorContent({
 
     // Tras importar con éxito o descartar, se pasa al siguiente CSV
     // de la cola (si lo hay) y el efecto muestra su diálogo.
-    const advanceQueue = async () => {
-      shownShareRef.current = null;
+    // shownShareRef se limpia DESPUÉS de cargar el siguiente: antes
+    // se limpiaba antes del await y, si un dep del efecto cambiaba
+    // en esa ventana (platesLoading al refrescar tras importar,
+    // appIsActive), el efecto re-mostraba el diálogo del CSV ya
+    // importado. Y el setPending es funcional para no pisar un CSV
+    // nuevo encolado mientras se avanzaba.
+    const advanceQueue = async (fromUri: string) => {
       const next = await loadPendingParkingOkShare();
-      setPendingParkingShare(next);
+      shownShareRef.current = null;
+      setPendingParkingShare((current) =>
+        current && current.uri !== fromUri ? current : next
+      );
     };
 
     const discardPending = async (pending: PendingParkingOkShare) => {
       await clearPendingParkingOkShare(pending.uri);
-      await advanceQueue();
+      await advanceQueue(pending.uri);
     };
 
     const attemptImport = async (
@@ -327,6 +358,7 @@ function RootNavigatorContent({
       // limpia en un finally) y se ofrece reintentar o descartar.
       showDialog({
         title: "No se pudo importar el CSV",
+        cancelable: false,
         message:
           "El archivo compartido se ha conservado en cola. ¿Quieres reintentar la importación o descartarlo?",
         buttons: [
@@ -346,6 +378,7 @@ function RootNavigatorContent({
 
     showDialog({
       title: "CSV recibido",
+      cancelable: false,
       message: "Se ha recibido un archivo CSV de Parking OK. ¿Quieres importarlo?",
       buttons: [
         {
