@@ -196,6 +196,13 @@ export default function HistoryScreen() {
     return groupLicensePlates(sorted, true);
   }, [plates]);
 
+  // Escala global de reincidencia: se calcula una vez por cambio de
+  // datos, no en cada fila visible de la lista.
+  const maxDetections = useMemo(
+    () => grouped.reduce((max, plate) => Math.max(max, plate.count), 1),
+    [grouped]
+  );
+
   useEffect(() => {
     if (selectedPlate || !highlightOnReturnEntryId) {
       return;
@@ -347,6 +354,59 @@ export default function HistoryScreen() {
   // Determinar si hay filtro activo
   const isFilterActive =
     filterStartDate !== null || filterEndDate !== null;
+
+  // Pipeline de la vista principal memoizado en dos etapas: la
+  // primera (fecha -> comando -> agrupado) no depende del texto del
+  // buscador, así teclear solo filtra los grupos ya calculados.
+  // Mismo orden de operaciones y mismos resultados que antes.
+  const commandGrouped = useMemo(() => {
+    const startDate = filterStartDate ? new Date(filterStartDate) : null;
+    const endDate = filterEndDate ? new Date(filterEndDate) : null;
+    if (startDate) startDate.setHours(0, 0, 0, 0);
+    if (endDate) endDate.setHours(23, 59, 59, 999);
+    const startMs = startDate ? startDate.getTime() : null;
+    const endMs = endDate ? endDate.getTime() : null;
+    const matchesDateFilter = (timestamp: number) =>
+      (startMs === null || timestamp >= startMs) &&
+      (endMs === null || timestamp <= endMs);
+    const filteredEntries =
+      startMs === null && endMs === null
+        ? plates
+        : plates.filter((entry) => matchesDateFilter(entry.timestamp));
+    const commandEntries: LicensePlateEntry[] = isParkingOkCommand
+      ? filterParkingOkEntriesByHistoryCommand(
+          combineParkingOkHistoryEntries(
+            filteredEntries,
+            parkingOkEntries.filter((entry) =>
+              matchesDateFilter(entry.timestamp)
+            )
+          ),
+          historyCommand,
+          homeLocations
+        )
+      : filterEntriesByHistoryCommand(filteredEntries, historyCommand);
+    return groupLicensePlates(
+      [...commandEntries].sort((a, b) => b.timestamp - a.timestamp),
+      true
+    );
+  }, [
+    plates,
+    parkingOkEntries,
+    homeLocations,
+    filterStartDate,
+    filterEndDate,
+    historyCommand,
+    isParkingOkCommand,
+  ]);
+
+  const filteredGrouped = useMemo(() => {
+    const upperQuery = searchQuery.toUpperCase();
+    return commandGrouped.filter(
+      (item) =>
+        isCommandMode ||
+        item.licensePlate.toUpperCase().includes(upperQuery)
+    );
+  }, [commandGrouped, searchQuery, isCommandMode]);
 
   // Manejar botón de atrás: cerrar detalle antes de cambiar de pestaña
   const handleBackPress = useCallback(() => {
@@ -2368,78 +2428,6 @@ export default function HistoryScreen() {
       );
     }
 
-    // Vista principal de historial.
-    // Primero se filtra cada detección por su fecha individual,
-    // igual que en el mapa. Después se agrupan las detecciones
-    // que permanecen dentro del rango seleccionado.
-    const startDate = filterStartDate
-      ? new Date(filterStartDate)
-      : null;
-
-    const endDate = filterEndDate
-      ? new Date(filterEndDate)
-      : null;
-
-    if (startDate) {
-      startDate.setHours(0, 0, 0, 0);
-    }
-
-    if (endDate) {
-      endDate.setHours(23, 59, 59, 999);
-    }
-
-    const matchesDateFilter = (timestamp: number) => {
-      const entryDate = new Date(timestamp);
-
-      if (startDate && entryDate < startDate) {
-        return false;
-      }
-
-      if (endDate && entryDate > endDate) {
-        return false;
-      }
-
-      return true;
-    };
-
-    const filteredEntries = plates.filter((entry) =>
-      matchesDateFilter(entry.timestamp)
-    );
-
-    const parkingOkEntriesByDate = parkingOkEntries.filter((entry) =>
-      matchesDateFilter(entry.timestamp)
-    );
-
-    const parkingOkCommandEntries =
-      combineParkingOkHistoryEntries(
-        filteredEntries,
-        parkingOkEntriesByDate
-      );
-
-    const commandEntries: LicensePlateEntry[] =
-      isParkingOkCommand
-        ? filterParkingOkEntriesByHistoryCommand(
-            parkingOkCommandEntries,
-            historyCommand,
-            homeLocations
-          )
-        : filterEntriesByHistoryCommand(
-            filteredEntries,
-            historyCommand
-          );
-
-    const filteredGrouped = groupLicensePlates(
-      [...commandEntries].sort(
-        (a, b) => b.timestamp - a.timestamp
-      ),
-      true
-    ).filter((item) =>
-      isCommandMode ||
-      item.licensePlate
-        .toUpperCase()
-        .includes(searchQuery.toUpperCase())
-    );
-
     return (
       <ScreenContainer className="flex-1 p-4">
         <View className="flex-1 gap-4">
@@ -2711,15 +2699,6 @@ export default function HistoryScreen() {
                 const parkingType =
                   getParkingType(
                     item.parkingLocation
-                  );
-
-                // Calcular maxDetections desde datos GLOBALES
-                const maxDetections =
-                  Math.max(
-                    ...grouped.map(
-                      (p) => p.count
-                    ),
-                    1
                   );
 
                 const recidivismColor =

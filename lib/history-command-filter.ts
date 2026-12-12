@@ -192,13 +192,19 @@ export function filterParkingOkEntriesByHistoryCommand<
     return [];
   }
 
+  // Índice id -> matrículas normalizadas: misma doble condición
+  // (id y matrícula) que el some() anterior, en O(P+H) en vez de
+  // O(P×H) con dos normalizaciones por par.
+  const homePlatesByEntryId = new Map<string, Set<string>>();
+  for (const home of homeLocations) {
+    const plates = homePlatesByEntryId.get(home.parkingOkEntryId) ?? new Set<string>();
+    plates.add(normalizeHistoryPlate(home.licensePlate));
+    homePlatesByEntryId.set(home.parkingOkEntryId, plates);
+  }
   const isHomeEntry = (entry: T) =>
-    homeLocations.some(
-      (home) =>
-        home.parkingOkEntryId === entry.id &&
-        normalizeHistoryPlate(home.licensePlate) ===
-          normalizeHistoryPlate(entry.licensePlate)
-    );
+    homePlatesByEntryId
+      .get(entry.id)
+      ?.has(normalizeHistoryPlate(entry.licensePlate)) ?? false;
 
   if (command === "OK") {
     return entries.filter((entry) => !isHomeEntry(entry));
