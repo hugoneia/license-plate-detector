@@ -19,8 +19,6 @@ import {
   verifyPinCode,
   deletePinCode,
   encryptPlate,
-  decryptPlate,
-  isPlateEncrypted,
 } from "@/lib/crypto";
 
 import { ScreenContainer } from "@/components/screen-container";
@@ -31,7 +29,6 @@ import type { LicensePlateEntry } from "@/types/license-plate";
 import type { ExclusionZone, ExclusionZonesConfig } from "@/types/exclusion-zone";
 import { validateMasterPassword } from "@/lib/security-validation";
 import { clearLegacyPlatesBackup, usePlates } from "@/lib/plate-context";
-import { createOpaqueId } from "@/lib/opaque-id";
 import { normalizeDecimalCommas } from "@/lib/format";
 import {
   formatCsvFileTimestamp,
@@ -50,14 +47,8 @@ import {
   saveSpecialOptionsVisible,
 } from "@/lib/preferences-storage";
 import { useLock } from "@/lib/lock-context";
-import {
-  isValidSpanishPlate,
-  normalizePlateCompact,
-} from "@/lib/license-plate";
-import {
-  getParkingTypeByCode,
-  getParkingType,
-} from "@/constants/parking-types";
+import { normalizePlateCompact } from "@/lib/license-plate";
+import { getParkingType } from "@/constants/parking-types";
 import {
   addParkingOkEntries,
   clearParkingOkEntries,
@@ -68,7 +59,6 @@ import {
 import {
   loadHomeLocations,
   saveHomeLocations,
-  type HomeLocation,
 } from "@/lib/home-location-storage";
 import {
   planParkingOkImport,
@@ -79,6 +69,10 @@ import {
   disableLopdEncryption,
   enableLopdEncryption,
 } from "@/lib/lopd-migration";
+import {
+  validateHomeLocationsCsv,
+  validatePlatesCsv,
+} from "@/lib/csv-import-validator";
 
 const APP_VERSION = Constants.expoConfig?.version || "1.0.0";
 
@@ -899,119 +893,16 @@ export default function SettingsScreen() {
       }
 
       const csvText = await FileSystem.readAsStringAsync(file.uri);
-      const parsed = Papa.parse<Record<string, string>>(csvText, {
-        header: true,
-        skipEmptyLines: true,
-        transformHeader: (header: string) => header.trim().toUpperCase(),
-      });
-
-      if (parsed.errors.length > 0) {
-        addAlert("Error al leer el archivo CSV de domicilios", "error");
-        return;
-      }
-
-      const data = parsed.data;
-      if (data.length === 0) {
-        addAlert("El archivo CSV no contiene domicilios", "error");
-        return;
-      }
-
-      const requiredHeaders = ["MATRÍCULA", "IS_HOME", "LATITUD/LONGITUD"];
-      const headers = parsed.meta.fields ?? [];
-
-      for (const header of requiredHeaders) {
-        if (!headers.includes(header)) {
-          addAlert(`Falta la columna obligatoria "${header}"`, "error");
-          return;
-        }
-      }
 
       const parkingEntries = await loadParkingOkEntries();
-      const imported: HomeLocation[] = [];
-      const seenPlates = new Set<string>();
+      const validation = validateHomeLocationsCsv(csvText, parkingEntries);
+      if (!validation.ok) {
+        addAlert(validation.message, "error");
+        return;
+      }
+      const imported = validation.value;
       const normalizePlate = (plate: string) =>
         normalizePlateCompact(plate);
-      const tolerance = 0.000001;
-
-      for (let index = 0; index < data.length; index++) {
-        const row = data[index];
-        const lineNumber = index + 2;
-        const licensePlate = normalizePlate(row["MATRÍCULA"] || "");
-        const isHome = (row["IS_HOME"] || "").trim().toUpperCase();
-        const coordinatesText = (row["LATITUD/LONGITUD"] || "").trim();
-        const coordinateParts = coordinatesText.split(",");
-        const latitudeText = (coordinateParts[0] || "").trim();
-        const longitudeText = (coordinateParts[1] || "").trim();
-        const latitude = Number(latitudeText);
-        const longitude = Number(longitudeText);
-
-        if (!licensePlate || !isValidSpanishPlate(licensePlate)) {
-          addAlert(`Línea ${lineNumber}: matrícula vacía o inválida`, "error");
-          return;
-        }
-
-        if (seenPlates.has(licensePlate)) {
-          addAlert(`Línea ${lineNumber}: matrícula duplicada "${licensePlate}"`, "error");
-          return;
-        }
-        seenPlates.add(licensePlate);
-
-        if (!["TRUE", "1", "SI", "SÍ", "YES"].includes(isHome)) {
-          addAlert(
-            `Línea ${lineNumber}: IS_HOME debe indicar TRUE, 1 o SÍ`,
-            "error"
-          );
-          return;
-        }
-
-        if (
-          coordinateParts.length !== 2 ||
-          !latitudeText ||
-          !longitudeText ||
-          !Number.isFinite(latitude) ||
-          !Number.isFinite(longitude) ||
-          latitude < -90 ||
-          latitude > 90 ||
-          longitude < -180 ||
-          longitude > 180
-        ) {
-          addAlert(`Línea ${lineNumber}: coordenadas GPS inválidas`, "error");
-          return;
-        }
-
-        const matches = parkingEntries.filter((entry) => {
-          const location = entry.location;
-
-          return (
-            normalizePlate(entry.licensePlate) === licensePlate &&
-            !!location &&
-            location !== "NO GPS" &&
-            Math.abs(location.latitude - latitude) <= tolerance &&
-            Math.abs(location.longitude - longitude) <= tolerance
-          );
-        });
-
-        if (matches.length === 0) {
-          addAlert(
-            `Línea ${lineNumber}: no existe un registro Parking OK con esa matrícula y coordenadas`,
-            "error"
-          );
-          return;
-        }
-
-        if (matches.length > 1) {
-          addAlert(
-            `Línea ${lineNumber}: hay varias coincidencias en Parking OK; no se ha importado nada`,
-            "error"
-          );
-          return;
-        }
-
-        imported.push({
-          licensePlate,
-          parkingOkEntryId: matches[0].id,
-        });
-      }
 
       // Fusionar por matrícula normalizada y conservar los domicilios no incluidos.
       // No se guarda nada hasta validar todas las filas y resolver cada coincidencia.
@@ -1043,233 +934,22 @@ export default function SettingsScreen() {
     }
   }
 
-  // Validar y parsear CSV usando PapaParse (RFC 4180) - ULTRA ROBUSTO
+  // Validar y parsear el CSV de matrículas con el validador único
+  // (lib/csv-import-validator.ts): mismos mensajes y formato que
+  // antes, rechazando además filas claramente inválidas que antes
+  // corrompían (fecha inexistente, hora no numérica, coordenadas
+  // fuera de rango).
   async function validateAndParseCSV(csvText: string): Promise<LicensePlateEntry[] | null> {
-    return new Promise<LicensePlateEntry[] | null>((resolve) => {
-      try {
-        // Configuración CORRECTA de PapaParse
-        Papa.parse(csvText, {
-          header: true, // Usa la primera fila como nombres de campos
-          skipEmptyLines: true,
-          transformHeader: (h: string) => h.trim().toUpperCase(), // Limpia espacios y fuerza mayúsculas
-          complete: (results) => {
-            try {
-              // results.data es un array de objetos limpio
-              const data = results.data as Record<string, any>[];
-
-              if (data.length === 0) {
-                setErrorMessage("El archivo CSV no contiene datos válidos");
-                setErrorModalVisible(true);
-                resolve(null);
-                return;
-              }
-
-              // Validar que existan las llaves requeridas (NO contar comas)
-              const firstRow = data[0];
-              const requiredHeaders = ["MATRÍCULA", "FECHA", "HORA", "LATITUD/LONGITUD", "LUGAR"];
-              
-              for (const header of requiredHeaders) {
-                if (!(header in firstRow)) {
-                  setErrorMessage(
-                    `Encabezado faltante: "${header}". Encabezados encontrados: ${Object.keys(firstRow).join(", ")}`
-                  );
-                  setErrorModalVisible(true);
-                  resolve(null);
-                  return;
-                }
-              }
-
-              const entries: LicensePlateEntry[] = [];
-
-              for (let lineIndex = 0; lineIndex < data.length; lineIndex++) {
-                const row = data[lineIndex];
-                const licensePlate = (row["MATRÍCULA"] || "").trim().toUpperCase();
-                const dateStr = (row["FECHA"] || "").trim();
-                const timeStr = (row["HORA"] || "").trim();
-                const locationStr = (row["LATITUD/LONGITUD"] || "").trim();
-                const lugarCode = (row["LUGAR"] || "").trim();
-
-                // Validar matrícula: puede ser texto plano O cifrado en Base64
-                const isValidPlainPlate = isValidSpanishPlate(licensePlate);
-                const isValidEncryptedPlate = isPlateEncrypted(licensePlate);
-                
-                if (!licensePlate || (!isValidPlainPlate && !isValidEncryptedPlate)) {
-                  setErrorMessage(
-                    `Línea ${lineIndex + 2}: Matrícula inválida "${licensePlate}". Formato esperado: 0000BBB o texto cifrado`
-                  );
-                  setErrorModalVisible(true);
-                  resolve(null);
-                  return;
-                }
-
-                // Parsear fecha (dd/mm/yyyy)
-                const dateParts = dateStr.split("/");
-                if (dateParts.length !== 3) {
-                  setErrorMessage(
-                    `Línea ${lineIndex + 2}: Formato de fecha inválido "${dateStr}". Esperado: dd/mm/yyyy`
-                  );
-                  setErrorModalVisible(true);
-                  resolve(null);
-                  return;
-                }
-
-                const [day, month, year] = dateParts.map(Number);
-                if (!day || !month || !year || day < 1 || day > 31 || month < 1 || month > 12) {
-                  setErrorMessage(
-                    `Línea ${lineIndex + 2}: Fecha inválida "${dateStr}"`
-                  );
-                  setErrorModalVisible(true);
-                  resolve(null);
-                  return;
-                }
-
-                // Parsear hora (hh:mm:ss)
-                const timeParts = timeStr.split(":");
-                if (timeParts.length !== 3) {
-                  setErrorMessage(
-                    `Línea ${lineIndex + 2}: Formato de hora inválido "${timeStr}". Esperado: hh:mm:ss`
-                  );
-                  setErrorModalVisible(true);
-                  resolve(null);
-                  return;
-                }
-
-                const [hour, minute, second] = timeParts.map(Number);
-                if (hour === undefined || minute === undefined || second === undefined ||
-                    hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
-                  setErrorMessage(
-                    `Línea ${lineIndex + 2}: Hora inválida "${timeStr}"`
-                  );
-                  setErrorModalVisible(true);
-                  resolve(null);
-                  return;
-                }
-
-                const timestamp = new Date(year, month - 1, day, hour, minute, second).getTime();
-
-                // Aplicar matriz de importación: detectar si CSV está cifrado
-                let finalPlate = licensePlate;
-                const csvIsCifrado = isValidEncryptedPlate && !isValidPlainPlate;
-                
-                if (csvIsCifrado) {
-                  // CASO C: CSV cifrado - necesita contraseña
-                  if (!masterPassword) {
-                    setErrorMessage(
-                      `El CSV está cifrado pero no hay contraseña maestra configurada. Activa el cifrado LOPD primero.`
-                    );
-                    setErrorModalVisible(true);
-                    resolve(null);
-                    return;
-                  }
-                  
-                  const decrypted = decryptPlate(licensePlate, masterPassword);
-                  if (!decrypted) {
-                    setErrorMessage(
-                      `Línea ${lineIndex + 2}: No se pudo descifrar la matrícula. Contraseña incorrecta?`
-                    );
-                    setErrorModalVisible(true);
-                    resolve(null);
-                    return;
-                  }
-                  finalPlate = decrypted;
-                } else if (encryptionEnabled) {
-                  // CASO B: CSV plano + App cifrada - cifrar.
-                  // Fail-closed: sin contraseña no se importa en claro.
-                  if (!masterPassword) {
-                    setErrorMessage(
-                      `El cifrado LOPD está activo, pero no se encontró la contraseña maestra. No se ha importado nada en claro.`
-                    );
-                    setErrorModalVisible(true);
-                    resolve(null);
-                    return;
-                  }
-                  finalPlate = encryptPlate(licensePlate, masterPassword);
-                }
-                // CASO A: CSV plano + App plano - no hacer nada
-
-                // Parsear ubicación GPS (ahora es una única columna gracias a PapaParse)
-                let location: any = "NO GPS";
-                if (locationStr && locationStr !== "NO GPS" && locationStr !== "") {
-                  const coordParts = locationStr.split(",");
-                  if (coordParts.length === 2) {
-                    const lat = parseFloat(coordParts[0].trim());
-                    const lng = parseFloat(coordParts[1].trim());
-                    if (!isNaN(lat) && !isNaN(lng)) {
-                      location = { latitude: lat, longitude: lng };
-                    } else {
-                      setErrorMessage(
-                        `Línea ${lineIndex + 2}: Coordenadas GPS inválidas "${locationStr}". Esperado: "lat,lng"`
-                      );
-                      setErrorModalVisible(true);
-                      resolve(null);
-                      return;
-                    }
-                  } else if (coordParts.length !== 1) {
-                    setErrorMessage(
-                      `Línea ${lineIndex + 2}: Formato de coordenadas inválido "${locationStr}". Esperado: "lat,lng" o "NO GPS"`
-                    );
-                    setErrorModalVisible(true);
-                    resolve(null);
-                    return;
-                  }
-                }
-
-                // Validar código de ubicación mediante el catálogo central
-                const parkingType = getParkingTypeByCode(lugarCode);
-
-                if (parkingType.id === "sin_definir" && lugarCode !== "SD") {
-                  setErrorMessage(
-                    `Línea ${lineIndex + 2}: Código de ubicación inválido "${lugarCode}". Válidos: AC, PM, DF, OK, OT, SD`
-                  );
-                  setErrorModalVisible(true);
-                  resolve(null);
-                  return;
-                }
-
-                const parkingLocation =
-                  parkingType.id === "sin_definir"
-                    ? null
-                    : parkingType.id;
-
-                entries.push({
-                  id: createOpaqueId(),
-                  licensePlate: finalPlate,
-                  timestamp,
-                  confidence: "high",
-                  location,
-                  parkingLocation: parkingLocation || null,
-                });
-              }
-
-              if (entries.length === 0) {
-                setErrorMessage("El archivo CSV no contiene datos válidos");
-                setErrorModalVisible(true);
-                resolve(null);
-                return;
-              }
-
-              resolve(entries);
-            } catch (error) {
-              console.error("Error en complete callback:", error);
-              setErrorMessage("Error al procesar el archivo CSV");
-              setErrorModalVisible(true);
-              resolve(null);
-            }
-          },
-          error: (error: any) => {
-            console.error("Error en PapaParse:", error);
-            setErrorMessage(`Error al parsear CSV: ${error?.message || 'Error desconocido'}`);
-            setErrorModalVisible(true);
-            resolve(null);
-          },
-        });
-      } catch (error) {
-        console.error("Error validando CSV:", error);
-        setErrorMessage("Error al procesar el archivo CSV");
-        setErrorModalVisible(true);
-        resolve(null);
-      }
+    const validation = validatePlatesCsv(csvText, {
+      masterPassword,
+      encryptionEnabled,
     });
+    if (!validation.ok) {
+      setErrorMessage(validation.message);
+      setErrorModalVisible(true);
+      return null;
+    }
+    return validation.value.entries;
   }
 
   async function pickAndValidateCSV() {
@@ -1348,10 +1028,12 @@ export default function SettingsScreen() {
 
     try {
       if (selectedMode === "add") {
-        await persistImportedPlates(csvData, false);
+        const report = await persistImportedPlates(csvData, false);
+        console.log("[LPD][CSV-IMPORT] Informe de importación", report);
         addAlert(`Datos importados correctamente (Añadidos)`, "success");
       } else if (selectedMode === "replace") {
-        await persistImportedPlates(csvData, true);
+        const report = await persistImportedPlates(csvData, true);
+        console.log("[LPD][CSV-IMPORT] Informe de importación", report);
         addAlert(`Datos importados correctamente (Reemplazados)`, "success");
       }
 

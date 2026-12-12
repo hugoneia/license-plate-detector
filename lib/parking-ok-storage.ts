@@ -711,3 +711,99 @@ export async function clearParkingOkEntries(): Promise<void> {
 
   updateCacheAfterWrite([], changeVersion);
 }
+
+/**
+ * Importación CSV de Parking OK con sus domicilios en una única
+ * transacción: o entran registros y domicilios, o no entra nada
+ * (antes eran dos guardados con restauración manual). El dedupe y
+ * la fusión de domicilios se rehacen dentro del mutex sobre el
+ * estado autoritativo; el domicilio existente tiene prioridad.
+ * Devuelve los conteos reales para el informe de importación.
+ */
+export async function importParkingOkWithHomes(
+  entriesToAdd: ParkingOkEntry[],
+  homesToCreate: HomeLocation[]
+): Promise<{ added: number; homesCreated: number }> {
+  const { result, changeVersion } = await mutateRawParkingOk(
+    async (currentRaw, currentHomesState) => {
+      const password = await getEncryptionPassword();
+      const currentLogical =
+        currentRaw.length === 0
+          ? []
+          : decryptParkingOkEntries(currentRaw, password);
+
+      const existingKeys = new Set(
+        currentLogical.map(
+          (entry) =>
+            `${normalizeLicensePlate(entry.licensePlate)}|${entry.timestamp}`
+        )
+      );
+      const actuallyAdded: ParkingOkEntry[] = [];
+      for (const entry of entriesToAdd) {
+        const normalizedPlate = normalizeLicensePlate(entry.licensePlate);
+        const key = `${normalizedPlate}|${entry.timestamp}`;
+        if (existingKeys.has(key)) {
+          continue;
+        }
+        existingKeys.add(key);
+        actuallyAdded.push({ ...entry, licensePlate: normalizedPlate });
+      }
+
+      const currentHomes = await decodeHomesForCascade(
+        currentHomesState,
+        password
+      );
+      const homePlates = new Set(
+        currentHomes.map((home) => normalizeLicensePlate(home.licensePlate))
+      );
+      const mergedHomes = [...currentHomes];
+      let homesCreated = 0;
+      for (const home of homesToCreate) {
+        const plate = normalizeLicensePlate(home.licensePlate);
+        if (homePlates.has(plate)) {
+          continue;
+        }
+        homePlates.add(plate);
+        mergedHomes.push({ ...home, licensePlate: plate });
+        homesCreated += 1;
+      }
+
+      if (actuallyAdded.length === 0 && homesCreated === 0) {
+        return {
+          nextParkingOk: currentRaw,
+          skipWrite: true,
+          result: {
+            added: 0,
+            homesCreated: 0,
+            updated: currentLogical,
+          },
+        };
+      }
+
+      const updatedEntries = [...currentLogical, ...actuallyAdded];
+      return {
+        nextParkingOk: buildRawParkingOkEntries(
+          updatedEntries,
+          currentRaw,
+          currentLogical,
+          password
+        ),
+        nextHomes:
+          homesCreated > 0
+            ? encodeHomeState(mergedHomes, Boolean(password), password)
+            : undefined,
+        result: {
+          added: actuallyAdded.length,
+          homesCreated,
+          updated: updatedEntries,
+        },
+      };
+    }
+  );
+
+  if (result.added > 0 || result.homesCreated > 0) {
+    updateCacheAfterWrite(result.updated, changeVersion);
+  }
+
+  return { added: result.added, homesCreated: result.homesCreated };
+}
