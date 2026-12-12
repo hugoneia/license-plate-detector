@@ -60,8 +60,11 @@ import { useGeolocation } from "@/hooks/use-geolocation";
 import { usePushWhenReady } from "@/hooks/use-push-when-ready";
 import {
   addParkingOkEntries,
+  getCachedParkingOkChangeVersion,
+  getCachedParkingOkEntries,
   loadParkingOkEntries,
   loadParkingOkChangeVersion,
+  reloadParkingOkEntries,
   saveParkingOkEntries,
   removeParkingOkEntriesForPlates,
   subscribeParkingOkChanges,
@@ -84,6 +87,14 @@ const DELETION_FADE_DURATION = 900;
 // la última lectura válida evita que una lectura transitoria fallida deje la
 // pantalla vacía hasta reiniciar la aplicación.
 let parkingOkPlatesCache = new Set<string>();
+
+function parkingOkPlateSet(entries: ParkingOkEntry[]): Set<string> {
+  return new Set(
+    entries.map((entry) =>
+      entry.licensePlate.trim().toUpperCase().replace(/\s+/g, "")
+    )
+  );
+}
 
 // Autocompleta con ceros a la izquierda la cifra de una matrícula
 // europea (XXXXYYY) mientras se escribe: "7M" -> "0007M".
@@ -127,10 +138,21 @@ export default function HistoryScreen() {
     historyCommand === "OK" || historyCommand === "HOME";
   const isLoading = contextLoading;
 
+  // Parking OK se precarga al arrancar la app (app/_layout.tsx):
+  // si la caché ya está poblada, la primera pintura ya lleva las
+  // entradas y los identificadores verdes, sin esperar a leer el
+  // almacenamiento al ganar el foco.
   const [parkingOkPlates, setParkingOkPlates] = useState<Set<string>>(
-    () => new Set(parkingOkPlatesCache)
+    () => {
+      const cachedEntries = getCachedParkingOkEntries();
+      return cachedEntries
+        ? parkingOkPlateSet(cachedEntries)
+        : new Set(parkingOkPlatesCache);
+    }
   );
-  const [parkingOkEntries, setParkingOkEntries] = useState<ParkingOkEntry[]>([]);
+  const [parkingOkEntries, setParkingOkEntries] = useState<ParkingOkEntry[]>(
+    () => getCachedParkingOkEntries() ?? []
+  );
   const [homeLocations, setHomeLocations] = useState<HomeLocation[]>([]);
   const [specialOptionsEnabled, setSpecialOptionsEnabled] = useState(false);
   const parkingOkLoadVersionRef = useRef(0);
@@ -138,7 +160,9 @@ export default function HistoryScreen() {
   // ya ha cargado. null hasta la primera lectura. Se compara con la
   // marca guardada en AsyncStorage para detectar cambios ocurridos
   // mientras no había listener registrado.
-  const parkingOkLoadedVersionRef = useRef<number | null>(null);
+  const parkingOkLoadedVersionRef = useRef<number | null>(
+    getCachedParkingOkChangeVersion()
+  );
 
   const [selectedPlate, setSelectedPlate] =
     useState<GroupedLicensePlate | null>(null);
@@ -346,11 +370,22 @@ export default function HistoryScreen() {
     });
 
     try {
-      const [entries, specialOptions, storedChangeVersion] = await Promise.all([
-        loadParkingOkEntries(),
+      // Solo se releen las entradas si la marca durable de cambio
+      // no coincide con la de la caché precargada. Así el triple
+      // disparo (foco, suscripción y comando /OK!) no lee lo mismo
+      // tres veces: tras una escritura la caché ya está al día, y
+      // sin cambios se aplica la caché directamente.
+      const [specialOptions, storedChangeVersion] = await Promise.all([
         AsyncStorage.getItem(SPECIAL_OPTIONS_STORAGE_KEY),
         loadParkingOkChangeVersion(),
       ]);
+
+      const cachedEntries = getCachedParkingOkEntries();
+      const entries =
+        cachedEntries &&
+        getCachedParkingOkChangeVersion() === storedChangeVersion
+          ? cachedEntries
+          : await reloadParkingOkEntries();
 
       if (requestVersion !== parkingOkLoadVersionRef.current) {
         console.log("[LPD][PARKING-QUEUE] Lectura antigua descartada", {
@@ -363,41 +398,34 @@ export default function HistoryScreen() {
       // La lectura aplicada corresponde a esta marca de cambio.
       parkingOkLoadedVersionRef.current = storedChangeVersion;
 
+      // Entradas e identificadores verdes primero: no esperan a
+      // HomeLocations, que solo hace falta para /HOME! y domicilios.
+      const normalizedPlates = parkingOkPlateSet(entries);
+
+      parkingOkPlatesCache = normalizedPlates;
       setParkingOkEntries(entries);
+      setParkingOkPlates(new Set(normalizedPlates));
+      setSpecialOptionsEnabled(specialOptions === "true");
+
+      console.log("[LPD][PARKING-QUEUE] Lectura aplicada", {
+        requestVersion,
+        entries: entries.length,
+        uniquePlates: normalizedPlates.size,
+        specialOptionsEnabled: specialOptions === "true",
+      });
 
       try {
         const loadedHomeLocations = await loadHomeLocations();
-        setHomeLocations(loadedHomeLocations);
+
+        if (requestVersion === parkingOkLoadVersionRef.current) {
+          setHomeLocations(loadedHomeLocations);
+        }
       } catch (homeError) {
         console.error(
           "[LPD][HISTORY] No se pudieron cargar las relaciones HomeOK:",
           homeError
         );
       }
-
-      console.log("[LPD][PARKING-QUEUE] Lectura aplicada", {
-        requestVersion,
-        entries: entries.length,
-        uniquePlates: new Set(
-          entries.map((entry) =>
-            entry.licensePlate.trim().toUpperCase().replace(/\s+/g, "")
-          )
-        ).size,
-        specialOptionsEnabled: specialOptions === "true",
-      });
-
-      const normalizedPlates = new Set(
-        entries.map((entry) =>
-          entry.licensePlate
-            .trim()
-            .toUpperCase()
-            .replace(/\s+/g, "")
-        )
-      );
-
-      parkingOkPlatesCache = normalizedPlates;
-      setParkingOkPlates(new Set(normalizedPlates));
-      setSpecialOptionsEnabled(specialOptions === "true");
     } catch (error) {
       if (requestVersion === parkingOkLoadVersionRef.current) {
         console.error(

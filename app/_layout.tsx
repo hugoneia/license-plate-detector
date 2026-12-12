@@ -11,6 +11,7 @@ import "@/lib/_core/nativewind-pressable";
 import { ThemeProvider } from "@/lib/theme-provider";
 import { LockScreen } from "@/components/lock-screen";
 import { PlateDataProvider, usePlates } from "@/lib/plate-context";
+import { preloadParkingOkEntries } from "@/lib/parking-ok-storage";
 import { PlateAnonymizationProvider } from "@/lib/plate-anonymization-context";
 import { LockProvider, useLock } from "@/lib/lock-context";
 import { AlertsProvider, useAlerts } from "@/hooks/use-alerts";
@@ -241,6 +242,20 @@ export default function RootLayout() {
   }
 
   const instanceId = instanceIdRef.current;
+
+  // Precargar Parking OK en paralelo con las matrículas, sin
+  // bloquear splash ni CÁMARA: así HISTORIAL ya tiene los datos
+  // (y los identificadores verdes) en la primera pintura, en vez
+  // de leerlos al ganar el foco. Si falla, HISTORIAL reintenta al
+  // entrar como hasta ahora.
+  useEffect(() => {
+    void preloadParkingOkEntries().catch((error) => {
+      console.error(
+        "[LPD][PARKING-QUEUE] No se pudo precargar Parking OK:",
+        error
+      );
+    });
+  }, []);
 
   useEffect(() => {
     console.log("[LPD][NAV-DIAG] RootLayout montado", { instanceId });

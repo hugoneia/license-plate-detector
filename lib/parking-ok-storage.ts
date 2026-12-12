@@ -156,11 +156,15 @@ async function getEncryptionPassword(): Promise<string> {
 }
 
 /**
- * Lee Parking OK desde AsyncStorage y devuelve siempre las matrículas
- * en texto lógico para que el resto de la aplicación no tenga que
- * conocer si el almacenamiento está cifrado.
+ * Lee Parking OK desde el almacenamiento y devuelve siempre las
+ * matrículas en texto lógico para que el resto de la aplicación no
+ * tenga que conocer si el almacenamiento está cifrado.
+ *
+ * Es la única lectura del almacén: el resto pasa por la caché de
+ * abajo. Cuando se migre a SQLite, solo cambia esta función (y las
+ * escrituras de este módulo); las pantallas no leen AsyncStorage.
  */
-export async function loadParkingOkEntries(): Promise<ParkingOkEntry[]> {
+async function loadParkingOkEntriesFromStorage(): Promise<ParkingOkEntry[]> {
   const stored = await AsyncStorage.getItem(PARKING_OK_STORAGE_KEY);
 
   if (!stored) {
@@ -208,6 +212,113 @@ export async function loadParkingOkEntries(): Promise<ParkingOkEntry[]> {
   });
 }
 
+
+// ---------------------------------------------------------------------------
+// Caché en memoria + precarga
+//
+// Parking OK se precarga al arrancar la app (app/_layout.tsx), en
+// paralelo con las matrículas, para que HISTORIAL ya tenga los datos
+// (y los identificadores verdes) en la primera pintura en vez de
+// leerlos al ganar el foco. Todas las escrituras de este módulo
+// actualizan la caché, así que una lectura posterior no vuelve al
+// almacenamiento salvo que la marca durable de cambio no coincida.
+// ---------------------------------------------------------------------------
+
+let cachedParkingOkEntries: ParkingOkEntry[] | null = null;
+let cachedParkingOkChangeVersion: number | null = null;
+let parkingOkLoadInFlight: Promise<ParkingOkEntry[]> | null = null;
+// Sube en cada escritura: una precarga que empezó antes de escribir
+// no debe sobrescribir la caché con datos anteriores a la escritura.
+let parkingOkCacheGeneration = 0;
+
+/**
+ * Entradas ya precargadas, o null si la precarga aún no terminó.
+ * Permite inicializar el estado de una pantalla sin esperar.
+ */
+export function getCachedParkingOkEntries(): ParkingOkEntry[] | null {
+  return cachedParkingOkEntries;
+}
+
+/**
+ * Marca durable de cambio correspondiente a la caché, o null si
+ * la caché aún no está poblada.
+ */
+export function getCachedParkingOkChangeVersion(): number | null {
+  return cachedParkingOkChangeVersion;
+}
+
+function startParkingOkLoad(): Promise<ParkingOkEntry[]> {
+  if (parkingOkLoadInFlight) {
+    return parkingOkLoadInFlight;
+  }
+
+  const generationAtStart = parkingOkCacheGeneration;
+
+  const load = (async () => {
+    const [entries, changeVersion] = await Promise.all([
+      loadParkingOkEntriesFromStorage(),
+      loadParkingOkChangeVersion(),
+    ]);
+
+    if (generationAtStart === parkingOkCacheGeneration) {
+      cachedParkingOkEntries = entries;
+      cachedParkingOkChangeVersion = changeVersion;
+    }
+
+    return cachedParkingOkEntries ?? entries;
+  })();
+
+  parkingOkLoadInFlight = load;
+
+  void load
+    .catch(() => undefined)
+    .then(() => {
+      if (parkingOkLoadInFlight === load) {
+        parkingOkLoadInFlight = null;
+      }
+    });
+
+  return load;
+}
+
+/**
+ * Precarga Parking OK en memoria. Se lanza al arrancar la app sin
+ * bloquear el splash ni CÁMARA; llamadas repetidas comparten la
+ * misma lectura en curso y, una vez poblada, devuelven la caché.
+ */
+export function preloadParkingOkEntries(): Promise<ParkingOkEntry[]> {
+  if (cachedParkingOkEntries) {
+    return Promise.resolve(cachedParkingOkEntries);
+  }
+
+  return startParkingOkLoad();
+}
+
+/**
+ * Lee Parking OK, desde la caché precargada si ya está poblada.
+ * Las escrituras de este módulo mantienen la caché al día, así que
+ * no hace falta releer el almacenamiento en cada llamada.
+ */
+export function loadParkingOkEntries(): Promise<ParkingOkEntry[]> {
+  return preloadParkingOkEntries();
+}
+
+/**
+ * Fuerza una relectura del almacenamiento (p. ej. cuando la marca
+ * durable de cambio no coincide con la de la caché). Si ya hay una
+ * lectura en curso, se comparte en vez de lanzar otra.
+ */
+export function reloadParkingOkEntries(): Promise<ParkingOkEntry[]> {
+  if (parkingOkLoadInFlight) {
+    return parkingOkLoadInFlight;
+  }
+
+  cachedParkingOkEntries = null;
+  cachedParkingOkChangeVersion = null;
+
+  return startParkingOkLoad();
+}
+
 /**
  * Guarda Parking OK. Las entradas recibidas deben contener siempre
  * la matrícula en texto lógico; esta función aplica el cifrado LOPD
@@ -232,10 +343,22 @@ export async function saveParkingOkEntries(
   // Se guardan entradas y marca de cambio en la misma operación para
   // que ningún lector pueda ver las entradas nuevas con la marca
   // antigua (o viceversa).
+  const changeVersion = Date.now();
+
   await AsyncStorage.multiSet([
     [PARKING_OK_STORAGE_KEY, JSON.stringify(entriesToStore)],
-    [PARKING_OK_CHANGE_VERSION_KEY, String(Date.now())],
+    [PARKING_OK_CHANGE_VERSION_KEY, String(changeVersion)],
   ]);
+
+  // La caché queda con las entradas lógicas ya guardadas: quien lea
+  // después (p. ej. HISTORIAL al recibir la notificación) no vuelve
+  // al almacenamiento.
+  parkingOkCacheGeneration += 1;
+  cachedParkingOkEntries = entries.map((entry) => ({
+    ...entry,
+    licensePlate: normalizeLicensePlate(entry.licensePlate),
+  }));
+  cachedParkingOkChangeVersion = changeVersion;
 
   notifyParkingOkChanges();
 }
@@ -322,6 +445,12 @@ export async function migrateParkingOkEncryption(
     PARKING_OK_STORAGE_KEY,
     JSON.stringify(migratedEntries)
   );
+
+  // El contenido almacenado cambió de forma (cifrado/descifrado):
+  // la próxima lectura vuelve al almacenamiento y repuebla la caché.
+  parkingOkCacheGeneration += 1;
+  cachedParkingOkEntries = null;
+  cachedParkingOkChangeVersion = null;
 }
 
 export async function addParkingOkEntries(
@@ -415,9 +544,16 @@ export async function removeParkingOkEntriesForPlates(
  * No modifica las matrículas detectadas ni la configuración del cifrado.
  */
 export async function clearParkingOkEntries(): Promise<void> {
+  const changeVersion = Date.now();
+
   await AsyncStorage.multiSet([
     [PARKING_OK_STORAGE_KEY, JSON.stringify([])],
-    [PARKING_OK_CHANGE_VERSION_KEY, String(Date.now())],
+    [PARKING_OK_CHANGE_VERSION_KEY, String(changeVersion)],
   ]);
+
+  parkingOkCacheGeneration += 1;
+  cachedParkingOkEntries = [];
+  cachedParkingOkChangeVersion = changeVersion;
+
   notifyParkingOkChanges();
 }
