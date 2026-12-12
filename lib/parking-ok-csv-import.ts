@@ -15,6 +15,7 @@ import {
 } from "@/lib/home-location-storage";
 import { planParkingOkImport, type ParkingOkImportCandidate } from "@/lib/parking-ok-import";
 import { hasCsvExtension } from "./csv-serializers";
+import { createOpaqueId } from "./opaque-id";
 
 let parkingOkImportInProgress = false;
 
@@ -291,7 +292,7 @@ export async function importParkingOkCSV(
 
         candidates.push({
           entry: {
-            id: `${licensePlate}-${timestamp}`,
+            id: createOpaqueId(),
             licensePlate,
             timestamp,
             location,

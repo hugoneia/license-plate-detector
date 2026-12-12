@@ -34,6 +34,7 @@ import type { LicensePlateEntry } from "@/types/license-plate";
 import type { ExclusionZone, ExclusionZonesConfig } from "@/types/exclusion-zone";
 import { validateMasterPassword } from "@/lib/security-validation";
 import { clearLegacyPlatesBackup, usePlates } from "@/lib/plate-context";
+import { createOpaqueId } from "@/lib/opaque-id";
 import { normalizeDecimalCommas } from "@/lib/format";
 import {
   formatCsvFileTimestamp,
@@ -1322,7 +1323,7 @@ export default function SettingsScreen() {
                     : parkingType.id;
 
                 entries.push({
-                  id: `${finalPlate}-${timestamp}`,
+                  id: createOpaqueId(),
                   licensePlate: finalPlate,
                   timestamp,
                   confidence: "high",

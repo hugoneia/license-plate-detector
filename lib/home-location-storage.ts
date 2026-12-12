@@ -294,3 +294,79 @@ export async function homeLocationsStoragePair(
 
   return [HOME_LOCATION_STORAGE_KEY, serialized];
 }
+
+/**
+ * Prepara el par clave/valor de domicilios con las referencias
+ * parkingOkEntryId remapeadas según idMap (migración a ids opacos),
+ * para incluirlo en el mismo multiSet transaccional que reescribe
+ * Parking OK. Conserva el formato almacenado (cifrado o plano) tal
+ * cual estaba: no cambia el estado LOPD. Devuelve null si no hay
+ * domicilios o ninguna referencia cambia. Si el payload está cifrado
+ * y no se puede descifrar, lanza: la migración entera debe abortar
+ * antes que dejar referencias rotas.
+ */
+export async function homeLocationsRemappedStoragePair(
+  idMap: Map<string, string>
+): Promise<[string, string] | null> {
+  if (idMap.size === 0) {
+    return null;
+  }
+
+  const raw = await AsyncStorage.getItem(HOME_LOCATION_STORAGE_KEY);
+
+  if (raw === null) {
+    return null;
+  }
+
+  const stored = parseStoredValue(raw);
+
+  let entries: HomeLocation[];
+  if (stored.encrypted) {
+    const password = await getMasterPassword();
+
+    if (!password) {
+      throw new Error(
+        "No se encontró la contraseña maestra para actualizar los domicilios."
+      );
+    }
+
+    entries = decryptEntries(stored.payload, password);
+    const remapped = remapHomeEntries(entries, idMap);
+
+    if (!remapped) {
+      return null;
+    }
+
+    const serialized = await encodeEntries(remapped, true, password);
+    return [HOME_LOCATION_STORAGE_KEY, serialized];
+  }
+
+  const remapped = remapHomeEntries(stored.entries, idMap);
+
+  if (!remapped) {
+    return null;
+  }
+
+  const serialized = await encodeEntries(remapped, false);
+  return [HOME_LOCATION_STORAGE_KEY, serialized];
+}
+
+function remapHomeEntries(
+  entries: HomeLocation[],
+  idMap: Map<string, string>
+): HomeLocation[] | null {
+  let changed = false;
+
+  const remapped = entries.map((entry) => {
+    const newId = idMap.get(entry.parkingOkEntryId);
+
+    if (!newId) {
+      return entry;
+    }
+
+    changed = true;
+    return { ...entry, parkingOkEntryId: newId };
+  });
+
+  return changed ? remapped : null;
+}

@@ -12,6 +12,7 @@ import { ThemeProvider } from "@/lib/theme-provider";
 import { LockScreen } from "@/components/lock-screen";
 import { PlateDataProvider, usePlates } from "@/lib/plate-context";
 import { preloadParkingOkEntries } from "@/lib/parking-ok-storage";
+import { runOpaqueIdMigration } from "@/lib/opaque-id-migration";
 import { PlateAnonymizationProvider } from "@/lib/plate-anonymization-context";
 import { LockProvider, useLock } from "@/lib/lock-context";
 import { AlertsProvider, useAlerts } from "@/hooks/use-alerts";
@@ -42,7 +43,7 @@ export const unstable_settings = {
   anchor: "(tabs)",
 };
 
-function RootNavigatorContent() {
+function RootNavigatorContent({ opaqueIdMigrationFailed }: { opaqueIdMigrationFailed: boolean }) {
   const pathname = usePathname();
   const rootNavigationState = useRootNavigationState();
 
@@ -87,6 +88,20 @@ function RootNavigatorContent() {
   const { isReady, hasShareIntent, shareIntent, resetShareIntent } = useShareIntentContext();
   const [pendingParkingShare, setPendingParkingShare] =
     useState<PendingParkingOkShare | null>(null);
+  const migrationWarningShownRef = useRef(false);
+
+  useEffect(() => {
+    if (!opaqueIdMigrationFailed || migrationWarningShownRef.current) {
+      return;
+    }
+    migrationWarningShownRef.current = true;
+    showDialog({
+      title: "Aviso de seguridad",
+      message:
+        "No se pudo completar la migración de identificadores internos. Tus datos están intactos y se reintentará al volver a abrir la aplicación.",
+      buttons: [{ text: "Aceptar" }],
+    });
+  }, [opaqueIdMigrationFailed, showDialog]);
   const queuedShareRef = useRef<string | null>(null);
   const shownShareRef = useRef<string | null>(null);
 
@@ -246,19 +261,57 @@ export default function RootLayout() {
 
   const instanceId = instanceIdRef.current;
 
+  // Migración única de ids con matrícula en claro a ids opacos, antes
+  // de montar los proveedores que leen license_plates/Parking OK: así
+  // ninguna pantalla llega a ver ids antiguos ni referencias HomeOK
+  // a medio remapear. En arranques posteriores es una sola lectura de
+  // la marca de migración hecha. Si falla, la app arranca igual con
+  // los datos intactos, avisa y reintenta en el próximo arranque.
+  const [opaqueIdMigrationState, setOpaqueIdMigrationState] = useState<
+    "pending" | "done" | "failed"
+  >("pending");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void runOpaqueIdMigration()
+      .then((result) => {
+        if (!result.alreadyDone) {
+          console.log("[LPD][OPAQUE-ID] Migración de ids completada", result);
+        }
+        if (!cancelled) {
+          setOpaqueIdMigrationState("done");
+        }
+      })
+      .catch((error) => {
+        console.error("[LPD][OPAQUE-ID] Migración de ids fallida:", error);
+        if (!cancelled) {
+          setOpaqueIdMigrationState("failed");
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Precargar Parking OK en paralelo con las matrículas, sin
   // bloquear splash ni CÁMARA: así HISTORIAL ya tiene los datos
   // (y los identificadores verdes) en la primera pintura, en vez
   // de leerlos al ganar el foco. Si falla, HISTORIAL reintenta al
   // entrar como hasta ahora.
   useEffect(() => {
+    if (opaqueIdMigrationState === "pending") {
+      return;
+    }
+
     void preloadParkingOkEntries().catch((error) => {
       console.error(
         "[LPD][PARKING-QUEUE] No se pudo precargar Parking OK:",
         error
       );
     });
-  }, []);
+  }, [opaqueIdMigrationState]);
 
   useEffect(() => {
     if (__DEV__) {
@@ -272,6 +325,10 @@ export default function RootLayout() {
     };
   }, [instanceId]);
 
+  if (opaqueIdMigrationState === "pending") {
+    return null;
+  }
+
   return (
     <ShareIntentProvider options={{ resetOnBackground: false }}>
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
@@ -280,7 +337,7 @@ export default function RootLayout() {
           <PlateAnonymizationProvider>
             <AlertsProvider>
               <AppDialogProvider>
-                <RootNavigatorContent />
+                <RootNavigatorContent opaqueIdMigrationFailed={opaqueIdMigrationState === "failed"} />
               </AppDialogProvider>
             </AlertsProvider>
           </PlateAnonymizationProvider>

@@ -269,9 +269,23 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
       await executeGuardedOperation(() => entries, true);
     } else {
       await executeGuardedOperation((current) => {
-        const combined = [...entries, ...current];
+        // Dedupe por matrícula+timestamp, no por id: los ids ya son
+        // opacos y aleatorios, así que reimportar el mismo CSV
+        // duplicaría todo si se dedupara por id (antes el id era
+        // `${matricula}-${timestamp}` y hacía esa función). La clave
+        // solo vive en memoria, no se persiste. Los registros
+        // actuales pisan a los importados con la misma clave, como
+        // hacía el mapa por id anterior.
+        const dedupeKey = (item: LicensePlateEntry) => {
+          let plate = item.licensePlate;
+          if (isPlateEncrypted(plate) && cachedMasterPass) {
+            plate = decryptPlate(plate, cachedMasterPass) ?? plate;
+          }
+          return `${plate.trim().toUpperCase().replace(/\s+/g, "")}|${item.timestamp}`;
+        };
         const map = new Map<string, LicensePlateEntry>();
-        combined.forEach((item) => map.set(item.id, item));
+        entries.forEach((item) => map.set(dedupeKey(item), item));
+        current.forEach((item) => map.set(dedupeKey(item), item));
         return Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
       }, true);
     }

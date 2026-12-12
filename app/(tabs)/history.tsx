@@ -65,6 +65,7 @@ import { useAppDialog } from "@/hooks/use-app-dialog";
 import { useColors } from "@/hooks/use-colors";
 import { useBackHandler } from "@/hooks/use-back-handler";
 import { usePlates } from "@/lib/plate-context";
+import { createOpaqueId } from "@/lib/opaque-id";
 import { usePlateAnonymization } from "@/lib/plate-anonymization-context";
 import { useGeolocation } from "@/hooks/use-geolocation";
 import { usePushWhenReady } from "@/hooks/use-push-when-ready";
@@ -1113,7 +1114,7 @@ export default function HistoryScreen() {
         }
 
         const newParkingOkEntry = {
-          id: `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+          id: createOpaqueId(),
           licensePlate: originalEntry.licensePlate,
           timestamp: originalEntry.timestamp,
           ...(originalEntry.location
@@ -1356,7 +1357,7 @@ export default function HistoryScreen() {
 
         const newEntry: ParkingOkEntry = {
           ...originalEntry,
-          id: Date.now() + "-" + Math.random().toString(36).slice(2, 11),
+          id: createOpaqueId(),
           timestamp: Date.now(),
         };
 
@@ -1400,7 +1401,7 @@ export default function HistoryScreen() {
       }
 
       const newEntry: LicensePlateEntry = {
-        id: Date.now() + "-" + Math.random().toString(36).slice(2, 11),
+        id: createOpaqueId(),
         licensePlate: firstEntry.licensePlate,
         timestamp: Date.now(),
         location: firstEntry.location,
@@ -3386,9 +3387,7 @@ export default function HistoryScreen() {
             const newEntry:
               LicensePlateEntry =
               {
-                id: `${Date.now()}-${Math.random()
-                  .toString(36)
-                  .substr(2, 9)}`,
+                id: createOpaqueId(),
 
                 licensePlate:
                   licensePlate.toUpperCase(),

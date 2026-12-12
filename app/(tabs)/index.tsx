@@ -24,6 +24,7 @@ import { QuickEntryModal } from "@/components/quick-entry-modal";
 import { useAlerts } from "@/hooks/use-alerts";
 import { useGeolocation } from "@/hooks/use-geolocation";
 import { usePlates } from "@/lib/plate-context";
+import { createOpaqueId } from "@/lib/opaque-id";
 import { usePlateAnonymization } from "@/lib/plate-anonymization-context";
 import { useLock } from "@/lib/lock-context";
 import type { LicensePlateEntry, GeoLocation } from "@/types/license-plate";
@@ -504,7 +505,7 @@ export default function CameraScreen() {
         }
 
         const newEntry: LicensePlateEntry = {
-          id: `${licensePlate}-${Date.now()}`,
+          id: createOpaqueId(),
           licensePlate: licensePlate,
           timestamp: Date.now(),
           location: finalLocation,
@@ -584,7 +585,7 @@ export default function CameraScreen() {
 
       // 3. Guardar usando PlateDataContext
       const newEntry: LicensePlateEntry = {
-        id: `${detectedPlate}-${Date.now()}`,
+        id: createOpaqueId(),
         licensePlate: detectedPlate,
         timestamp: Date.now(),
         location: location,
