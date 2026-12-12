@@ -1166,9 +1166,9 @@ export default function PlateMapScreen() {
           );
 
           if (filtered.length === 0) {
-            console.warn(
-              `No se encontraron detecciones para la matrícula: ${plate}`
-            );
+            if (__DEV__) {
+              console.warn("No se encontraron detecciones para la matrícula buscada");
+            }
           }
         } else {
           const command = getHistoryCommand(
@@ -2234,15 +2234,11 @@ export default function PlateMapScreen() {
             } else if (
               data.type === "map-loaded"
             ) {
-              console.log(
-                "Mapa cargado"
-              );
+              if (__DEV__) console.log("Mapa cargado");
             } else if (
               data.type === "no-data"
             ) {
-              console.log(
-                "Sin datos en el mapa"
-              );
+              if (__DEV__) console.log("Sin datos en el mapa");
             }
           } catch (e) {
             console.error(

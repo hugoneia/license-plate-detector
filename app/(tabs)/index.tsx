@@ -545,13 +545,13 @@ export default function CameraScreen() {
         shutterSound: false,
       });
       
-      console.log(`Foto capturada localmente con zoom: ${(1 + (zoom / 0.6) * 3).toFixed(1)}x`);
+      if (__DEV__) console.log(`Foto capturada localmente con zoom: ${(1 + (zoom / 0.6) * 3).toFixed(1)}x`);
 
       // 1. Obtener ubicación de la variable de memoria instantánea (0ms)
       let location: any = "NO GPS";
       if (latestLocationRef.current) {
         location = latestLocationRef.current;
-        console.log("GPS obtenido instantáneamente desde caché de precisión.");
+        if (__DEV__) console.log("GPS obtenido instantáneamente desde caché de precisión.");
       } else {
         const lastKnown = await Location.getLastKnownPositionAsync({});
         if (lastKnown) {
@@ -559,7 +559,7 @@ export default function CameraScreen() {
             latitude: lastKnown.coords.latitude,
             longitude: lastKnown.coords.longitude,
           };
-          console.log("GPS obtenido desde la última ubicación conocida.");
+          if (__DEV__) console.log("GPS obtenido desde la última ubicación conocida.");
         }
       }
 
@@ -578,10 +578,13 @@ export default function CameraScreen() {
 
       const detectedPlate = plateCandidate.plate;
 
-      console.log(
-        `Matrícula detectada: ${detectedPlate} | fuente: ${plateCandidate.source} | ` +
-        `correcciones OCR: ${plateCandidate.corrections} | exacta: ${plateCandidate.exact}`
-      );
+      // Sin la matrícula en el log: es el dato que la app protege.
+      if (__DEV__) {
+        console.log(
+          `Matrícula detectada | fuente: ${plateCandidate.source} | ` +
+          `correcciones OCR: ${plateCandidate.corrections} | exacta: ${plateCandidate.exact}`
+        );
+      }
 
       // 3. Guardar usando PlateDataContext
       const newEntry: LicensePlateEntry = {
@@ -594,7 +597,7 @@ export default function CameraScreen() {
 
       await addPlate(newEntry);
 
-      console.log(`Tiempo total de procesamiento LOCAL: ${Date.now() - startTime}ms`);
+      if (__DEV__) console.log(`Tiempo total de procesamiento LOCAL: ${Date.now() - startTime}ms`);
 
       const updatedPlates = [newEntry, ...plates];
       const totalCount = updatedPlates.filter((e) => e.licensePlate === detectedPlate).length;

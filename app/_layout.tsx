@@ -199,7 +199,7 @@ function RootNavigatorContent({ startupWarnings }: { startupWarnings: StartupWar
           );
         }
         resetShareIntent();
-        console.log("[LPD][CSV-QUEUE] CSV copiado a almacenamiento temporal");
+        if (__DEV__) console.log("[LPD][CSV-QUEUE] CSV copiado a almacenamiento temporal");
       } catch (error) {
         queuedShareRef.current = null;
         resetShareIntent();
@@ -416,7 +416,7 @@ export default function RootLayout() {
       try {
         const result = await runOpaqueIdMigration();
         if (!result.alreadyDone) {
-          console.log("[LPD][OPAQUE-ID] Migración de ids completada", result);
+          if (__DEV__) console.log("[LPD][OPAQUE-ID] Migración de ids completada", result);
         }
       } catch (error) {
         console.error("[LPD][OPAQUE-ID] Migración de ids fallida:", error);
@@ -428,7 +428,7 @@ export default function RootLayout() {
       try {
         const storage = await ensureStorageReady();
         if (storage.migratedNow) {
-          console.log("[LPD][SQLITE] Migración a SQLite completada", storage);
+          if (__DEV__) console.log("[LPD][SQLITE] Migración a SQLite completada", storage);
         }
         if (storage.migrationError && !warnings.opaqueIdMigrationFailed) {
           console.error(

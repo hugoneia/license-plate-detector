@@ -554,7 +554,10 @@ export default function SettingsScreen() {
         addAlert("La función de compartir no está disponible", "info");
         return;
       }
-      addAlert("Zonas exportadas correctamente", "success");
+      // Sin alerta de éxito: Android no informa si el usuario
+      // canceló el selector de compartir, y decir "exportado
+      // correctamente" tras cancelar era un éxito falso.
+      void shared;
     } catch (error) {
       console.error("Error al exportar zonas:", error);
       addAlert("Error al exportar zonas", "error");
@@ -728,7 +731,7 @@ export default function SettingsScreen() {
           addAlert("La función de compartir no está disponible en este dispositivo", "info");
           return;
         }
-        addAlert("Archivo exportado correctamente", "success");
+        void shared; // Sin éxito falso si se cancela el selector (ver zonas).
       } catch (error) {
         console.error("Error al exportar CSV:", error);
         addAlert("Error al exportar el archivo", "error");
@@ -763,7 +766,7 @@ export default function SettingsScreen() {
         addAlert("La función de compartir no está disponible en este dispositivo", "info");
         return;
       }
-      addAlert("Parking OK exportado correctamente", "success");
+      void shared; // Sin éxito falso si se cancela el selector (ver zonas).
     } catch (error) {
       console.error("Error al exportar Parking OK:", error);
       addAlert("Error al exportar Parking OK", "error");
@@ -848,13 +851,15 @@ export default function SettingsScreen() {
         addAlert("La función de compartir no está disponible en este dispositivo", "info");
         return;
       }
-      addAlert(
-        `Exportados ${rows.length} domicilio${rows.length === 1 ? "" : "s"}` +
-          (omitted > 0
-            ? `. Se omitieron ${omitted} sin coordenadas GPS válidas`
-            : " correctamente"),
-        omitted > 0 ? "info" : "success"
-      );
+      // Solo se avisa de los omitidos; el éxito de compartir no se
+      // puede confirmar si el usuario cancela el selector.
+      void shared;
+      if (omitted > 0) {
+        addAlert(
+          `Exportados ${rows.length} domicilio${rows.length === 1 ? "" : "s"}. Se omitieron ${omitted} sin coordenadas GPS válidas`,
+          "info"
+        );
+      }
     } catch (error) {
       console.error("Error al exportar domicilios:", error);
       addAlert("Error al exportar domicilios", "error");
@@ -1022,11 +1027,23 @@ export default function SettingsScreen() {
     try {
       if (selectedMode === "add") {
         const report = await persistImportedPlates(csvData, false);
-        console.log("[LPD][CSV-IMPORT] Informe de importación", report);
-        addAlert(`Datos importados correctamente (Añadidos)`, "success");
+        if (__DEV__) console.log("[LPD][CSV-IMPORT] Informe de importación", report);
+        if (report.added === 0 && report.duplicates > 0) {
+          addAlert(
+            `No se añadió ningún registro: los ${report.duplicates} ya existían`,
+            "info"
+          );
+        } else if (report.duplicates > 0) {
+          addAlert(
+            `Datos importados correctamente (Añadidos): ${report.added} añadidos, ${report.duplicates} duplicados omitidos`,
+            "success"
+          );
+        } else {
+          addAlert(`Datos importados correctamente (Añadidos)`, "success");
+        }
       } else if (selectedMode === "replace") {
         const report = await persistImportedPlates(csvData, true);
-        console.log("[LPD][CSV-IMPORT] Informe de importación", report);
+        if (__DEV__) console.log("[LPD][CSV-IMPORT] Informe de importación", report);
         addAlert(`Datos importados correctamente (Reemplazados)`, "success");
       }
 

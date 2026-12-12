@@ -55,8 +55,8 @@ export async function redirectSystemPath({
   initial: boolean;
 }) {
   if (__DEV__) {
+    // Sin la URL completa: puede llevar datos del intent compartido.
     console.log("[LPD][NAV-DIAG] redirectSystemPath entrada", {
-      path,
       initial,
     });
   }
@@ -120,7 +120,6 @@ export async function redirectSystemPath({
   } catch (error) {
     console.error("[LPD][CSV-DIAG] Error procesando native-intent", error);
     console.error("[LPD][NAV-DIAG] redirectSystemPath fallback", {
-      path,
       initial,
     });
     return "";

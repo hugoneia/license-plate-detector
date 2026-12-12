@@ -52,6 +52,7 @@ import {
   saveHistoryDateFilter,
 } from "@/lib/preferences-storage";
 import { shareCsvFile } from "@/lib/share-csv";
+import { scheduleClipboardClear } from "@/lib/clipboard-expiry";
 import {
   autocompletePlateWithLeadingZeros,
   normalizePlateCompact,
@@ -426,7 +427,7 @@ export default function HistoryScreen() {
   const refreshParkingOkState = useCallback(async () => {
     const requestVersion = ++parkingOkLoadVersionRef.current;
 
-    console.log("[LPD][PARKING-QUEUE] Inicio de lectura", {
+    if (__DEV__) console.log("[LPD][PARKING-QUEUE] Inicio de lectura", {
       requestVersion,
     });
 
@@ -449,7 +450,7 @@ export default function HistoryScreen() {
           : await reloadParkingOkEntries();
 
       if (requestVersion !== parkingOkLoadVersionRef.current) {
-        console.log("[LPD][PARKING-QUEUE] Lectura antigua descartada", {
+        if (__DEV__) console.log("[LPD][PARKING-QUEUE] Lectura antigua descartada", {
           requestVersion,
           currentVersion: parkingOkLoadVersionRef.current,
         });
@@ -468,7 +469,7 @@ export default function HistoryScreen() {
       setParkingOkPlates(new Set(normalizedPlates));
       setSpecialOptionsEnabled(specialOptions);
 
-      console.log("[LPD][PARKING-QUEUE] Lectura aplicada", {
+      if (__DEV__) console.log("[LPD][PARKING-QUEUE] Lectura aplicada", {
         requestVersion,
         entries: entries.length,
         uniquePlates: normalizedPlates.size,
@@ -602,9 +603,11 @@ export default function HistoryScreen() {
   // incluso si HISTORIAL ya estaba montado y conservaba el foco.
   useEffect(() => {
     const unsubscribe = subscribeParkingOkChanges(async () => {
-      console.log(
-        "[LPD][PARKING-QUEUE] Historial recibió solicitud de actualización"
-      );
+      if (__DEV__) {
+        console.log(
+          "[LPD][PARKING-QUEUE] Historial recibió solicitud de actualización"
+        );
+      }
 
       await refreshParkingOkState();
     });
@@ -983,6 +986,7 @@ export default function HistoryScreen() {
 
     try {
       await Clipboard.setStringAsync(plate);
+      scheduleClipboardClear(plate);
 
       if (Platform.OS === "android") {
         ToastAndroid.show(
@@ -1330,7 +1334,15 @@ export default function HistoryScreen() {
           timestamp: Date.now(),
         };
 
-        await addParkingOkEntries([newEntry]);
+        const updatedEntries = await addParkingOkEntries([newEntry]);
+
+        // addParkingOkEntries deduplica por matrícula+timestamp: si
+        // el duplicado no entró, no se anuncia éxito ni se pinta en
+        // la lista como si existiera.
+        if (!updatedEntries.some((entry) => entry.id === newEntry.id)) {
+          addAlert("Error al duplicar el registro", "error");
+          return;
+        }
 
         const duplicatedAsHistoryEntry: LicensePlateEntry = {
           ...newEntry,
