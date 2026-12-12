@@ -2,6 +2,11 @@ import React, { createContext, useContext, useState, useEffect, type ReactNode }
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { LicensePlateEntry } from "@/types/license-plate";
 import { isEncryptionEnabled, getMasterPassword, encryptPlate, decryptPlate, isPlateEncrypted } from "@/lib/crypto";
+import {
+  getPlatesDiagnosticsRaw,
+  loadRawPlates,
+  mutateRawPlates,
+} from "@/lib/sqlite-db";
 
 export interface StorageDiagnostics {
   memoryCount: number;
@@ -22,11 +27,20 @@ interface PlateContextType {
   refreshPlates: () => Promise<void>;
   getDecryptedPlate: (plateOrEncrypted: string) => string;
   getStorageDiagnostics: () => Promise<StorageDiagnostics>;
-  persistImportedPlates: (entries: LicensePlateEntry[], replace?: boolean) => Promise<void>;
+  persistImportedPlates: (
+    entries: LicensePlateEntry[],
+    replace?: boolean
+  ) => Promise<PlateImportReport>;
+}
+
+/** Informe de importación: añadidos, duplicados omitidos y rechazados. */
+export interface PlateImportReport {
+  added: number;
+  duplicates: number;
+  rejected: number;
 }
 
 const PlateContext = createContext<PlateContextType | undefined>(undefined);
-const STORAGE_KEY = "license_plates";
 
 // Política de backup (Fase 1): no hay backup oculto. Antes cada
 // escritura copiaba el blob completo a "license_plates_backup" en
@@ -44,54 +58,50 @@ export async function clearLegacyPlatesBackup(): Promise<void> {
   await AsyncStorage.removeItem(LEGACY_BACKUP_KEY);
 }
 
-// Mutex / Cola de escrituras serializadas para evitar condiciones de carrera y sobrescrituras concurrentes
-let writeQueue = Promise.resolve();
-const enqueueWrite = <T,>(fn: () => Promise<T>): Promise<T> => {
-  const result = writeQueue.then(fn, fn);
-  writeQueue = result.then(() => {}, () => {});
-  return result;
-};
+// Las escrituras se serializan con el mutex global de la capa de
+// datos (lib/storage-mutex.ts), compartido con Parking OK y
+// domicilios: ya no hay una cola local por módulo.
 
 export function PlateDataProvider({ children }: { children: ReactNode }) {
   const [plates, setPlates] = useState<LicensePlateEntry[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [cachedMasterPass, setCachedMasterPass] = useState<string | null>(null);
 
-  // Función interna para leer y descifrar entradas desde AsyncStorage de forma segura.
-  // CRÍTICO P0.1: Si ocurre un error de lectura, JSON o almacenamiento, NUNCA debe interpretarse como "0 registros" ([]).
-  // Debe lanzar un error para abortar la operación y no sobrescribir el disco con un array vacío.
+  // Función interna para leer y descifrar entradas desde la capa de
+  // datos (SQLite tras la migración; AsyncStorage si aún no se ha
+  // podido migrar). CRÍTICO P0.1: si ocurre un error de lectura o
+  // almacenamiento, NUNCA debe interpretarse como "0 registros"
+  // ([]). Debe lanzar un error para abortar la operación y no
+  // sobrescribir el disco con un array vacío.
+  const decryptEntries = (
+    rawEntries: LicensePlateEntry[],
+    encryptionActive: boolean,
+    password: string | null
+  ): LicensePlateEntry[] =>
+    rawEntries.map((entry) => {
+      let plate = entry.licensePlate;
+      if (encryptionActive && password && isPlateEncrypted(plate)) {
+        const decrypted = decryptPlate(plate, password);
+        if (decrypted) {
+          plate = decrypted;
+        }
+      }
+      return { ...entry, licensePlate: plate };
+    });
+
   const loadPlainEntriesFromStorage = async (): Promise<{
     plainEntries: LicensePlateEntry[];
-    rawData: string | null;
     rawEntries: LicensePlateEntry[];
   }> => {
-    const rawData = await AsyncStorage.getItem(STORAGE_KEY);
-    if (!rawData) {
-      return { plainEntries: [], rawData: null, rawEntries: [] };
-    }
-
     try {
-      const parsed = JSON.parse(rawData);
-      if (!Array.isArray(parsed)) {
-        throw new Error("Los datos almacenados en disco no tienen un formato de array válido.");
-      }
-
+      const rawEntries = await loadRawPlates();
       const encryptionActive = await isEncryptionEnabled();
       const password = await getMasterPassword();
       setCachedMasterPass(password);
-
-      const plainEntries: LicensePlateEntry[] = parsed.map((entry) => {
-        let plate = entry.licensePlate;
-        if (encryptionActive && password && isPlateEncrypted(plate)) {
-          const decrypted = decryptPlate(plate, password);
-          if (decrypted) {
-            plate = decrypted;
-          }
-        }
-        return { ...entry, licensePlate: plate };
-      });
-
-      return { plainEntries, rawData, rawEntries: parsed as LicensePlateEntry[] };
+      return {
+        plainEntries: decryptEntries(rawEntries, encryptionActive, password),
+        rawEntries,
+      };
     } catch (error: any) {
       console.error("Error crítico leyendo almacenamiento:", error);
       throw new Error(`Error de lectura de almacenamiento: ${error?.message || 'Corrupción de datos'}`);
@@ -130,53 +140,59 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
     return plateOrEncrypted;
   };
 
-  // Capa de persistencia centralizada, atómica, con lectura autoritaria DENTRO de la cola mutex (P0.1)
+  // Capa de persistencia centralizada, atómica, con lectura
+  // autoritativa DENTRO del mutex global (P0.1). La capa de datos
+  // aplica solo el diff de filas en una transacción SQLite (o el
+  // blob histórico si la migración aún no se ha podido hacer).
   const executeGuardedOperation = async (
     operation: (currentPlainEntries: LicensePlateEntry[]) => LicensePlateEntry[],
     isBulkOrReplace = false
-  ) => {
-    return enqueueWrite(async () => {
-      // 1. Lectura autoritaria DENTRO de la cola serializada (elimina la ventana de carrera)
-      const {
-        plainEntries: currentPlainEntries,
-        rawEntries: currentRawEntries,
-      } = await loadPlainEntriesFromStorage();
+  ): Promise<LicensePlateEntry[]> => {
+    const newPlainEntries = await mutateRawPlates(async (currentRawEntries) => {
+      const encryptionActive = await isEncryptionEnabled();
+      const masterPass = encryptionActive ? await getMasterPassword() : null;
+      setCachedMasterPass(masterPass);
+
+      // 1. Estado plano autoritativo dentro de la cola serializada
+      // (elimina la ventana de carrera).
+      const currentPlainEntries = decryptEntries(
+        currentRawEntries,
+        encryptionActive,
+        masterPass
+      );
       const previousCount = currentPlainEntries.length;
 
       // 2. Aplicar la modificación solicitada sobre el estado más reciente
-      const newPlainEntries = operation(currentPlainEntries);
+      const nextPlainEntries = operation(currentPlainEntries);
 
-      // 3. Validar que newPlainEntries sea un array válido
-      if (!Array.isArray(newPlainEntries)) {
+      // 3. Validar que sea un array válido con estructura básica
+      if (!Array.isArray(nextPlainEntries)) {
         throw new Error("Error de integridad: Los datos resultantes no son un array válido.");
       }
-
-      // Validar estructura básica de elementos
-      for (const entry of newPlainEntries) {
+      for (const entry of nextPlainEntries) {
         if (!entry || typeof entry.id !== 'string' || typeof entry.licensePlate !== 'string' || typeof entry.timestamp !== 'number') {
           throw new Error("Error de integridad: Registro con estructura inválida detectado.");
         }
       }
 
-      // 4. Protección anti-catastrófica: Si había muchos registros (>= 20) y la operación no es bulk/replace,
-      // un descenso superior a 5 registros indica un posible error de colisión o borrado anómalo.
+      // 4. Protección anti-catastrófica: si había muchos registros
+      // (>= 20) y la operación no es bulk/replace, un descenso
+      // superior a 5 registros indica un posible error de colisión
+      // o borrado anómalo.
       if (previousCount >= 20 && !isBulkOrReplace) {
-        const drop = previousCount - newPlainEntries.length;
+        const drop = previousCount - nextPlainEntries.length;
         if (drop > 5) {
-          throw new Error(`Protección de integridad bloqueada: Intento de reducir registros de ${previousCount} a ${newPlainEntries.length} sin operación de borrado masivo confirmada.`);
+          throw new Error(`Protección de integridad bloqueada: Intento de reducir registros de ${previousCount} a ${nextPlainEntries.length} sin operación de borrado masivo confirmada.`);
         }
       }
 
       // 5. Sin backup previo a la escritura: ver la política de
       // backup junto a LEGACY_BACKUP_KEY.
 
-      // 6. Cifrar si LOPD está activo. Fail-closed: con LOPD activo y
-      // sin contraseña maestra no se escribe nada (antes se guardaba
-      // en claro). El error sube al llamador, que ya lo muestra.
-      const encryptionActive = await isEncryptionEnabled();
-      const masterPass = encryptionActive ? await getMasterPassword() : null;
-      setCachedMasterPass(masterPass);
-
+      // 6. Cifrar si LOPD está activo. Fail-closed: con LOPD activo
+      // y sin contraseña maestra no se escribe nada (antes se
+      // guardaba en claro). El error sube al llamador, que ya lo
+      // muestra.
       if (encryptionActive && !masterPass) {
         throw new Error(
           "El cifrado LOPD está activo, pero no se encontró la contraseña maestra. No se ha guardado nada en claro."
@@ -185,14 +201,16 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
 
       const currentPlainById = new Map(currentPlainEntries.map((entry) => [entry.id, entry]));
       const currentRawById = new Map(currentRawEntries.map((entry) => [entry.id, entry]));
-      const toStore = newPlainEntries.map((entry) => {
+      const toStore = nextPlainEntries.map((entry) => {
         let plate = entry.licensePlate;
         const previousPlain = currentPlainById.get(entry.id);
         const previousRaw = currentRawById.get(entry.id);
         const plateUnchanged = previousPlain?.licensePlate === entry.licensePlate;
 
         if (encryptionActive && masterPass && plateUnchanged && previousRaw && isPlateEncrypted(previousRaw.licensePlate)) {
-          // Reutilizar el ciphertext existente cuando solo cambian GPS, fecha u otros campos.
+          // Reutilizar el ciphertext existente cuando solo cambian
+          // GPS, fecha u otros campos: la fila no se reescribe si
+          // nada más cambió.
           plate = previousRaw.licensePlate;
         } else if (encryptionActive && masterPass && !isPlateEncrypted(plate)) {
           plate = encryptPlate(plate, masterPass);
@@ -212,12 +230,13 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
         );
       }
 
-      // 7. Escribir a AsyncStorage de forma atómica
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
-
-      // 8. Actualizar estado de React con las entradas en plano para la UI
-      setPlates(newPlainEntries);
+      return { next: toStore, result: nextPlainEntries };
     });
+
+    // Actualizar estado de React con las entradas en plano para la
+    // UI, solo tras confirmar la escritura.
+    setPlates(newPlainEntries);
+    return newPlainEntries;
   };
 
   const addPlate = async (entry: LicensePlateEntry) => {
@@ -283,7 +302,19 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const persistImportedPlates = async (entries: LicensePlateEntry[], replace = false) => {
+  const persistImportedPlates = async (
+    entries: LicensePlateEntry[],
+    replace = false
+  ): Promise<PlateImportReport> => {
+    // La importación entera va en una transacción (diff de filas);
+    // el informe cuenta añadidos y duplicados omitidos. Los
+    // rechazados los detecta antes el validador CSV, que aborta el
+    // archivo completo como hasta ahora.
+    let report: PlateImportReport = {
+      added: entries.length,
+      duplicates: 0,
+      rejected: 0,
+    };
     if (replace) {
       await executeGuardedOperation(() => entries, true);
     } else {
@@ -302,30 +333,29 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
           }
           return `${plate.trim().toUpperCase().replace(/\s+/g, "")}|${item.timestamp}`;
         };
+        const currentKeys = new Set(current.map(dedupeKey));
+        const importedKeys = new Set(entries.map(dedupeKey));
+        const added = [...importedKeys].filter(
+          (key) => !currentKeys.has(key)
+        ).length;
+        report = {
+          added,
+          duplicates: entries.length - added,
+          rejected: 0,
+        };
         const map = new Map<string, LicensePlateEntry>();
         entries.forEach((item) => map.set(dedupeKey(item), item));
         current.forEach((item) => map.set(dedupeKey(item), item));
         return Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
       }, true);
     }
+    return report;
   };
 
   const getStorageDiagnostics = async (): Promise<StorageDiagnostics> => {
     try {
-      const raw = await AsyncStorage.getItem(STORAGE_KEY);
-      let storageCount = 0;
-      let storageSizeBytes = raw ? new Blob([raw]).size : 0;
-      if (raw) {
-        try {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            storageCount = parsed.length;
-          }
-        } catch (e) {
-          // ignore
-        }
-      }
-
+      const { count: storageCount, sizeBytes: storageSizeBytes } =
+        await getPlatesDiagnosticsRaw();
       const memoryCount = plates.length;
       const isConsistent = memoryCount === storageCount;
 
@@ -334,8 +364,8 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
         storageCount,
         storageSizeBytes,
         status: isConsistent ? 'OK' : 'ERROR',
-        message: isConsistent 
-          ? 'El almacenamiento y la memoria están sincronizados correctamente.' 
+        message: isConsistent
+          ? 'El almacenamiento y la memoria están sincronizados correctamente.'
           : 'Inconsistencia detectada entre los registros en memoria y los almacenados en disco.'
       };
     } catch (error: any) {

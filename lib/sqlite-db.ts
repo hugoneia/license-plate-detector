@@ -853,6 +853,10 @@ export type ParkingOkMutation<T> = {
   nextParkingOk: RawParkingOkEntry[];
   /** Nuevo estado de domicilios si la cascada lo modifica. */
   nextHomes?: RawHomeState;
+  /** Sin cambios: no escribir ni actualizar la marca de cambio. */
+  skipWrite?: boolean;
+  /** false en la migración LOPD, que no es un cambio de datos. */
+  bumpChangeVersion?: boolean;
   result: T;
 };
 
@@ -874,17 +878,21 @@ export function mutateRawParkingOk<T>(
     const { entries: currentParkingOk, rows } =
       await readRawParkingOkInternal(true);
     const currentHomes = await readRawHomeStateInternal();
-    const { nextParkingOk, nextHomes, result } = await mutator(
-      currentParkingOk,
-      currentHomes
-    );
+    const mutation = await mutator(currentParkingOk, currentHomes);
+    const { nextParkingOk, nextHomes, result } = mutation;
+    if (mutation.skipWrite) {
+      return { result, changeVersion: 0 };
+    }
     const changeVersion = Date.now();
+    const bumpChangeVersion = mutation.bumpChangeVersion !== false;
 
     if (!db) {
       const pairs: [string, string][] = [
         [PARKING_OK_KEY, JSON.stringify(nextParkingOk)],
-        [PARKING_OK_CHANGE_VERSION_KEY, String(changeVersion)],
       ];
+      if (bumpChangeVersion) {
+        pairs.push([PARKING_OK_CHANGE_VERSION_KEY, String(changeVersion)]);
+      }
       if (nextHomes) {
         pairs.push([HOME_KEY, serializeHomeState(nextHomes)]);
       }
@@ -897,15 +905,19 @@ export function mutateRawParkingOk<T>(
       if (nextHomes) {
         await writeHomeState(txn, nextHomes, currentHomes);
       }
-      await setMeta(txn, META_CHANGE_VERSION, String(changeVersion));
+      if (bumpChangeVersion) {
+        await setMeta(txn, META_CHANGE_VERSION, String(changeVersion));
+      }
     });
     // Reflejo en la clave histórica (best effort: la marca
     // autoritativa ya está en meta dentro de la transacción).
     try {
-      await AsyncStorage.setItem(
-        PARKING_OK_CHANGE_VERSION_KEY,
-        String(changeVersion)
-      );
+      if (bumpChangeVersion) {
+        await AsyncStorage.setItem(
+          PARKING_OK_CHANGE_VERSION_KEY,
+          String(changeVersion)
+        );
+      }
     } catch (error) {
       console.error("No se pudo reflejar la marca de Parking OK:", error);
     }

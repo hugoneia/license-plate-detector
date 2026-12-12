@@ -1,5 +1,3 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
-
 import {
   decryptPlate,
   encryptPlate,
@@ -7,22 +5,40 @@ import {
   isPlateEncrypted,
   getMasterPassword,
 } from "@/lib/crypto";
-import type { GeoLocation } from "@/types/license-plate";
 import {
-  homeLocationsStoragePair,
-  loadHomeLocations,
-  saveHomeLocations,
-} from "@/lib/home-location-storage";
+  decryptHomeEntries,
+  encodeHomeState,
+  type HomeLocation,
+} from "@/lib/home-location-codec";
+import type { RawHomeState, RawParkingOkEntry } from "@/lib/sqlite-core";
+import {
+  loadParkingOkChangeVersionRaw,
+  loadRawParkingOk,
+  mutateRawParkingOk,
+} from "@/lib/sqlite-db";
+import type { GeoLocation } from "@/types/license-plate";
 
-const PARKING_OK_STORAGE_KEY = "parking_ok_records";
+/**
+ * Parking OK sobre la capa de datos de la Fase 2: SQLite tras la
+ * migración (escritura por filas afectadas, reutilizando el
+ * ciphertext de las filas que no cambian) y AsyncStorage si la
+ * migración aún no se ha podido hacer. Firmas, caché, precarga y
+ * notificaciones son las de siempre; las pantallas no cambian.
+ *
+ * Todas las escrituras pasan por el mutex global y leen el estado
+ * autoritativo dentro de la cola. Las cascadas sobre domicilios
+ * (borrar Parking OK retira sus HOME) van en la misma transacción:
+ * nunca quedan domicilios huérfanos por una escritura a medias.
+ */
 
-// Marca durable del último cambio de Parking OK (timestamp en ms).
-// La notificación en memoria (notifyParkingOkChanges) solo llega a los
-// listeners registrados en ese instante: si Historial no estaba montado
-// cuando se importó, el aviso se pierde sin replay. Esta marca permite
-// que Historial detecte el cambio al recuperar el foco o al teclear
-// un comando, aunque no hubiera listener registrado.
-const PARKING_OK_CHANGE_VERSION_KEY = "parking_ok_change_version";
+// La marca durable del último cambio de Parking OK vive en la capa
+// de datos (meta de SQLite en la misma transacción que los datos,
+// reflejada en la clave histórica de AsyncStorage). La notificación
+// en memoria (notifyParkingOkChanges) solo llega a los listeners
+// registrados en ese instante: si Historial no estaba montado
+// cuando se importó, el aviso se pierde sin replay. La marca
+// durable permite que Historial detecte el cambio al recuperar el
+// foco o al teclear un comando, aunque no hubiera listener.
 
 type ParkingOkChangeListener = () => void | Promise<void>;
 
@@ -89,15 +105,7 @@ export function getParkingOkChangeVersion(): number {
  */
 export async function loadParkingOkChangeVersion(): Promise<number> {
   try {
-    const stored = await AsyncStorage.getItem(PARKING_OK_CHANGE_VERSION_KEY);
-
-    if (!stored) {
-      return 0;
-    }
-
-    const parsed = Number(stored);
-
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    return await loadParkingOkChangeVersionRaw();
   } catch (error) {
     console.error(
       "No se pudo leer la versión de cambios de Parking OK:",
@@ -161,40 +169,21 @@ async function getEncryptionPassword(): Promise<string> {
 }
 
 /**
- * Lee Parking OK desde el almacenamiento y devuelve siempre las
- * matrículas en texto lógico para que el resto de la aplicación no
- * tenga que conocer si el almacenamiento está cifrado.
- *
- * Es la única lectura del almacén: el resto pasa por la caché de
- * abajo. Cuando se migre a SQLite, solo cambia esta función (y las
- * escrituras de este módulo); las pantallas no leen AsyncStorage.
+ * Descifra entradas almacenadas a texto lógico. Con LOPD activo y
+ * sin contraseña, getEncryptionPassword ya ha lanzado (fail-closed).
  */
-async function loadParkingOkEntriesFromStorage(): Promise<ParkingOkEntry[]> {
-  const stored = await AsyncStorage.getItem(PARKING_OK_STORAGE_KEY);
-
-  if (!stored) {
-    return [];
-  }
-
-  const parsed: unknown = JSON.parse(stored);
-
-  if (!Array.isArray(parsed)) {
-    throw new Error(
-      "Los datos almacenados de Parking OK no tienen un formato válido."
-    );
-  }
-
-  const entries = parsed as ParkingOkEntry[];
-  const password = await getEncryptionPassword();
-
+function decryptParkingOkEntries(
+  rawEntries: RawParkingOkEntry[],
+  password: string
+): ParkingOkEntry[] {
   if (!password) {
-    return entries.map((entry) => ({
+    return rawEntries.map((entry) => ({
       ...entry,
       licensePlate: normalizeLicensePlate(entry.licensePlate),
     }));
   }
 
-  return entries.map((entry) => {
+  return rawEntries.map((entry) => {
     if (!isPlateEncrypted(entry.licensePlate)) {
       return {
         ...entry,
@@ -217,6 +206,107 @@ async function loadParkingOkEntriesFromStorage(): Promise<ParkingOkEntry[]> {
   });
 }
 
+/**
+ * Lee Parking OK desde la capa de datos y devuelve siempre las
+ * matrículas en texto lógico para que el resto de la aplicación no
+ * tenga que conocer si el almacenamiento está cifrado. Es la única
+ * lectura del almacén: el resto pasa por la caché de abajo.
+ */
+async function loadParkingOkEntriesFromStorage(): Promise<ParkingOkEntry[]> {
+  const rawEntries = await loadRawParkingOk();
+
+  if (rawEntries.length === 0) {
+    return [];
+  }
+
+  const password = await getEncryptionPassword();
+  return decryptParkingOkEntries(rawEntries, password);
+}
+
+/**
+ * Construye las entradas a almacenar desde las lógicas,
+ * reutilizando el ciphertext existente cuando la matrícula no
+ * cambia: así el diff de filas solo toca lo que realmente cambió
+ * (antes cada guardado recifraba y reescribía todo el blob).
+ * Fail-closed: con LOPD activo nunca se persiste en claro.
+ */
+function buildRawParkingOkEntries(
+  logicalEntries: ParkingOkEntry[],
+  currentRaw: RawParkingOkEntry[],
+  currentLogical: ParkingOkEntry[],
+  password: string
+): RawParkingOkEntry[] {
+  const currentRawById = new Map(currentRaw.map((entry) => [entry.id, entry]));
+  const currentLogicalById = new Map(
+    currentLogical.map((entry) => [entry.id, entry])
+  );
+
+  return logicalEntries.map((entry) => {
+    const normalizedPlate = normalizeLicensePlate(entry.licensePlate);
+    const previousRaw = currentRawById.get(entry.id);
+    const previousLogical = currentLogicalById.get(entry.id);
+
+    let storedPlate: string;
+    if (
+      password &&
+      previousRaw &&
+      previousLogical &&
+      normalizeLicensePlate(previousLogical.licensePlate) === normalizedPlate &&
+      isPlateEncrypted(previousRaw.licensePlate)
+    ) {
+      storedPlate = previousRaw.licensePlate;
+    } else if (password) {
+      storedPlate = encryptPlate(normalizedPlate, password);
+    } else {
+      storedPlate = normalizedPlate;
+    }
+
+    if (password && !isPlateEncrypted(storedPlate)) {
+      throw new Error(
+        "No se ha podido cifrar una matrícula de Parking OK. No se ha guardado nada en claro."
+      );
+    }
+
+    return {
+      ...entry,
+      licensePlate: storedPlate,
+    };
+  });
+}
+
+/** Decodifica domicilios almacenados a lógicos (para cascadas). */
+async function decodeHomesForCascade(
+  state: RawHomeState,
+  password: string
+): Promise<HomeLocation[]> {
+  if (!state.encrypted && state.entries.length === 0) {
+    return [];
+  }
+  if (state.encrypted !== Boolean(password)) {
+    // password solo viene vacío con LOPD desactivado
+    // (getEncryptionPassword lanza si está activo sin contraseña).
+    throw new Error(
+      "El cifrado de domicilios no coincide con la configuración LOPD."
+    );
+  }
+  if (!state.encrypted) {
+    return state.entries;
+  }
+  return decryptHomeEntries(state.payload, password);
+}
+
+function updateCacheAfterWrite(
+  logicalEntries: ParkingOkEntry[],
+  changeVersion: number
+): void {
+  parkingOkCacheGeneration += 1;
+  cachedParkingOkEntries = logicalEntries.map((entry) => ({
+    ...entry,
+    licensePlate: normalizeLicensePlate(entry.licensePlate),
+  }));
+  cachedParkingOkChangeVersion = changeVersion;
+  notifyParkingOkChanges();
+}
 
 // ---------------------------------------------------------------------------
 // Caché en memoria + precarga
@@ -327,137 +417,114 @@ export function reloadParkingOkEntries(): Promise<ParkingOkEntry[]> {
 /**
  * Guarda Parking OK. Las entradas recibidas deben contener siempre
  * la matrícula en texto lógico; esta función aplica el cifrado LOPD
- * únicamente en el almacenamiento interno.
+ * únicamente en el almacenamiento interno. Solo se escriben las
+ * filas afectadas, en una transacción con la marca de cambio.
  */
 export async function saveParkingOkEntries(
   entries: ParkingOkEntry[]
 ): Promise<void> {
-  const password = await getEncryptionPassword();
-
-  const entriesToStore = entries.map((entry) => {
-    const normalizedPlate = normalizeLicensePlate(entry.licensePlate);
-    const storedPlate = password
-      ? encryptPlate(normalizedPlate, password)
-      : normalizedPlate;
-
-    // Fail-closed: con LOPD activo nunca se persiste en claro.
-    if (password && !isPlateEncrypted(storedPlate)) {
-      throw new Error(
-        "No se ha podido cifrar una matrícula de Parking OK. No se ha guardado nada en claro."
-      );
+  const { changeVersion } = await mutateRawParkingOk(
+    async (currentRaw) => {
+      const password = await getEncryptionPassword();
+      const currentLogical =
+        currentRaw.length === 0
+          ? []
+          : decryptParkingOkEntries(currentRaw, password);
+      return {
+        nextParkingOk: buildRawParkingOkEntries(
+          entries,
+          currentRaw,
+          currentLogical,
+          password
+        ),
+        result: undefined,
+      };
     }
-
-    return {
-      ...entry,
-      licensePlate: storedPlate,
-    };
-  });
-
-  // Se guardan entradas y marca de cambio en la misma operación para
-  // que ningún lector pueda ver las entradas nuevas con la marca
-  // antigua (o viceversa).
-  const changeVersion = Date.now();
-
-  await AsyncStorage.multiSet([
-    [PARKING_OK_STORAGE_KEY, JSON.stringify(entriesToStore)],
-    [PARKING_OK_CHANGE_VERSION_KEY, String(changeVersion)],
-  ]);
+  );
 
   // La caché queda con las entradas lógicas ya guardadas: quien lea
   // después (p. ej. HISTORIAL al recibir la notificación) no vuelve
   // al almacenamiento.
-  parkingOkCacheGeneration += 1;
-  cachedParkingOkEntries = entries.map((entry) => ({
-    ...entry,
-    licensePlate: normalizeLicensePlate(entry.licensePlate),
-  }));
-  cachedParkingOkChangeVersion = changeVersion;
-
-  notifyParkingOkChanges();
+  updateCacheAfterWrite(entries, changeVersion);
 }
 
 /**
  * Cambia explícitamente el estado de cifrado del almacenamiento de
- * Parking OK. Se utiliza al activar o desactivar LOPD para migrar
- * los registros que ya existían.
- *
- * La función no depende de isEncryptionEnabled(): el objetivo es
- * transformar el contenido antes de cambiar el estado global.
+ * Parking OK. El flujo de Ajustes usa la migración LOPD completa
+ * con journal (lib/lopd-migration.ts); esta función se conserva por
+ * compatibilidad de API. No depende de isEncryptionEnabled(): el
+ * objetivo es transformar el contenido antes de cambiar el estado
+ * global.
  */
 export async function migrateParkingOkEncryption(
   encrypted: boolean,
   masterPassword: string
 ): Promise<void> {
-  const stored = await AsyncStorage.getItem(PARKING_OK_STORAGE_KEY);
-
-  if (!stored) {
-    return;
-  }
-
-  const parsed: unknown = JSON.parse(stored);
-
-  if (!Array.isArray(parsed)) {
-    throw new Error(
-      "Los datos almacenados de Parking OK no tienen un formato válido."
-    );
-  }
-
   if (encrypted && !masterPassword) {
     throw new Error(
       "No se puede cifrar Parking OK sin la contraseña maestra."
     );
   }
 
-  const entries = parsed as ParkingOkEntry[];
+  await mutateRawParkingOk(async (currentRaw) => {
+    if (currentRaw.length === 0) {
+      return {
+        nextParkingOk: currentRaw,
+        skipWrite: true,
+        result: undefined,
+      };
+    }
 
-  const migratedEntries = entries.map((entry) => {
-    if (encrypted) {
-      const currentPlate = entry.licensePlate;
-      const plainPlate = isPlateEncrypted(currentPlate)
-        ? decryptPlate(currentPlate, masterPassword)
-        : currentPlate;
+    const migratedEntries = currentRaw.map((entry) => {
+      if (encrypted) {
+        const currentPlate = entry.licensePlate;
+        const plainPlate = isPlateEncrypted(currentPlate)
+          ? decryptPlate(currentPlate, masterPassword)
+          : currentPlate;
 
-      if (!plainPlate) {
-        throw new Error(
-          `No se pudo validar o descifrar la matrícula de Parking OK del registro ${entry.id}.`
-        );
+        if (!plainPlate) {
+          throw new Error(
+            `No se pudo validar o descifrar la matrícula de Parking OK del registro ${entry.id}.`
+          );
+        }
+
+        const normalizedPlate = normalizeLicensePlate(plainPlate);
+        const encryptedPlate = encryptPlate(normalizedPlate, masterPassword);
+
+        if (!isPlateEncrypted(encryptedPlate)) {
+          throw new Error(
+            `No se pudo cifrar la matrícula de Parking OK del registro ${entry.id}.`
+          );
+        }
+
+        return {
+          ...entry,
+          licensePlate: encryptedPlate,
+        };
       }
 
-      const normalizedPlate = normalizeLicensePlate(plainPlate);
-      const encryptedPlate = encryptPlate(normalizedPlate, masterPassword);
+      const decrypted = isPlateEncrypted(entry.licensePlate)
+        ? decryptPlate(entry.licensePlate, masterPassword)
+        : entry.licensePlate;
 
-      if (!isPlateEncrypted(encryptedPlate)) {
+      if (!decrypted) {
         throw new Error(
-          `No se pudo cifrar la matrícula de Parking OK del registro ${entry.id}.`
+          `No se pudo descifrar la matrícula de Parking OK del registro ${entry.id}.`
         );
       }
 
       return {
         ...entry,
-        licensePlate: encryptedPlate,
+        licensePlate: normalizeLicensePlate(decrypted),
       };
-    }
-
-    const decrypted = isPlateEncrypted(entry.licensePlate)
-      ? decryptPlate(entry.licensePlate, masterPassword)
-      : entry.licensePlate;
-
-    if (!decrypted) {
-      throw new Error(
-        `No se pudo descifrar la matrícula de Parking OK del registro ${entry.id}.`
-      );
-    }
+    });
 
     return {
-      ...entry,
-      licensePlate: normalizeLicensePlate(decrypted),
+      nextParkingOk: migratedEntries,
+      bumpChangeVersion: false,
+      result: undefined,
     };
   });
-
-  await AsyncStorage.setItem(
-    PARKING_OK_STORAGE_KEY,
-    JSON.stringify(migratedEntries)
-  );
 
   // El contenido almacenado cambió de forma (cifrado/descifrado):
   // la próxima lectura vuelve al almacenamiento y repuebla la caché.
@@ -473,141 +540,174 @@ export async function addParkingOkEntries(
     return loadParkingOkEntries();
   }
 
-  const currentEntries = await loadParkingOkEntries();
+  // Dedupe dentro del mutex sobre el estado autoritativo: dos altas
+  // concurrentes ya no pueden pisarse.
+  const { result, changeVersion } = await mutateRawParkingOk(
+    async (currentRaw) => {
+      const password = await getEncryptionPassword();
+      const currentLogical =
+        currentRaw.length === 0
+          ? []
+          : decryptParkingOkEntries(currentRaw, password);
 
-  const existingKeys = new Set(
-    currentEntries.map(
-      (entry) =>
-        `${normalizeLicensePlate(entry.licensePlate)}|${entry.timestamp}`
-    )
+      const existingKeys = new Set(
+        currentLogical.map(
+          (entry) =>
+            `${normalizeLicensePlate(entry.licensePlate)}|${entry.timestamp}`
+        )
+      );
+
+      const entriesToAdd: ParkingOkEntry[] = [];
+
+      for (const entry of newEntries) {
+        const normalizedPlate = normalizeLicensePlate(entry.licensePlate);
+        const key = `${normalizedPlate}|${entry.timestamp}`;
+
+        if (existingKeys.has(key)) {
+          continue;
+        }
+
+        existingKeys.add(key);
+
+        entriesToAdd.push({
+          ...entry,
+          licensePlate: normalizedPlate,
+        });
+      }
+
+      if (entriesToAdd.length === 0) {
+        return {
+          nextParkingOk: currentRaw,
+          skipWrite: true,
+          result: { updated: currentLogical, added: 0 },
+        };
+      }
+
+      const updatedEntries = [...currentLogical, ...entriesToAdd];
+
+      return {
+        nextParkingOk: buildRawParkingOkEntries(
+          updatedEntries,
+          currentRaw,
+          currentLogical,
+          password
+        ),
+        result: { updated: updatedEntries, added: entriesToAdd.length },
+      };
+    }
   );
 
-  const entriesToAdd: ParkingOkEntry[] = [];
-
-  for (const entry of newEntries) {
-    const normalizedPlate = normalizeLicensePlate(entry.licensePlate);
-    const key = `${normalizedPlate}|${entry.timestamp}`;
-
-    if (existingKeys.has(key)) {
-      continue;
-    }
-
-    existingKeys.add(key);
-
-    entriesToAdd.push({
-      ...entry,
-      licensePlate: normalizedPlate,
-    });
+  if (result.added > 0) {
+    updateCacheAfterWrite(result.updated, changeVersion);
+  } else if (!cachedParkingOkEntries) {
+    // Sin altas no se escribe nada; se siembra la caché con el
+    // estado autoritativo leído para no releer en la próxima llamada.
+    parkingOkCacheGeneration += 1;
+    cachedParkingOkEntries = result.updated;
   }
 
-  if (entriesToAdd.length === 0) {
-    return currentEntries;
-  }
-
-  const updatedEntries = [
-    ...currentEntries,
-    ...entriesToAdd,
-  ];
-
-  await saveParkingOkEntries(updatedEntries);
-
-  return updatedEntries;
+  return result.updated;
 }
-
-
 
 /**
  * Elimina Parking OK únicamente para las matrículas indicadas.
- * Conserva todos los demás registros.
+ * Conserva todos los demás registros. Los domicilios que apuntaban
+ * a los registros eliminados se retiran en la misma transacción.
  */
 export async function removeParkingOkEntriesForPlates(
   licensePlates: string[]
 ): Promise<number> {
   const normalizedPlates = new Set(
-    licensePlates
-      .map(normalizeLicensePlate)
-      .filter(Boolean)
+    licensePlates.map(normalizeLicensePlate).filter(Boolean)
   );
 
   if (normalizedPlates.size === 0) {
     return 0;
   }
 
-  const currentEntries = await loadParkingOkEntries();
+  const { result, changeVersion } = await mutateRawParkingOk(
+    async (currentRaw, currentHomesState) => {
+      const password = await getEncryptionPassword();
+      const currentLogical =
+        currentRaw.length === 0
+          ? []
+          : decryptParkingOkEntries(currentRaw, password);
 
-  const remainingEntries = currentEntries.filter(
-    (entry) =>
-      !normalizedPlates.has(
-        normalizeLicensePlate(entry.licensePlate)
-      )
+      const remainingEntries = currentLogical.filter(
+        (entry) =>
+          !normalizedPlates.has(normalizeLicensePlate(entry.licensePlate))
+      );
+      const removedCount = currentLogical.length - remainingEntries.length;
+
+      if (removedCount === 0) {
+        return {
+          nextParkingOk: currentRaw,
+          skipWrite: true,
+          result: { removedCount: 0, remainingEntries: currentLogical },
+        };
+      }
+
+      // Los domicilios que apuntaban a los registros eliminados
+      // quedan huérfanos (y con la matrícula en claro si LOPD está
+      // apagado): se retiran en la misma transacción.
+      const removedIds = new Set(
+        currentLogical
+          .filter((entry) =>
+            normalizedPlates.has(normalizeLicensePlate(entry.licensePlate))
+          )
+          .map((entry) => entry.id)
+      );
+      const currentHomes = await decodeHomesForCascade(
+        currentHomesState,
+        password
+      );
+      const remainingHomes = currentHomes.filter(
+        (home) =>
+          !removedIds.has(home.parkingOkEntryId) &&
+          !normalizedPlates.has(normalizeLicensePlate(home.licensePlate))
+      );
+      const homesChanged = remainingHomes.length !== currentHomes.length;
+
+      const remainingIds = new Set(remainingEntries.map((entry) => entry.id));
+
+      return {
+        // Se conservan las filas almacenadas tal cual (ciphertext
+        // incluido): solo se borran las eliminadas.
+        nextParkingOk: currentRaw.filter((entry) =>
+          remainingIds.has(entry.id)
+        ),
+        nextHomes: homesChanged
+          ? encodeHomeState(remainingHomes, Boolean(password), password)
+          : undefined,
+        result: { removedCount, remainingEntries },
+      };
+    }
   );
 
-  const removedCount =
-    currentEntries.length - remainingEntries.length;
-
-  if (removedCount > 0) {
-    // Los domicilios que apuntaban a los registros eliminados quedan
-    // huérfanos (y con la matrícula en claro si LOPD está apagado):
-    // se retiran en la misma operación, con restauración si el
-    // guardado de Parking OK falla.
-    const removedIds = new Set(
-      currentEntries
-        .filter((entry) =>
-          normalizedPlates.has(normalizeLicensePlate(entry.licensePlate))
-        )
-        .map((entry) => entry.id)
-    );
-    const currentHomes = await loadHomeLocations();
-    const remainingHomes = currentHomes.filter(
-      (home) =>
-        !removedIds.has(home.parkingOkEntryId) &&
-        !normalizedPlates.has(normalizeLicensePlate(home.licensePlate))
-    );
-    const homesChanged = remainingHomes.length !== currentHomes.length;
-
-    if (homesChanged) {
-      await saveHomeLocations(remainingHomes);
-    }
-
-    try {
-      await saveParkingOkEntries(remainingEntries);
-    } catch (saveError) {
-      if (homesChanged) {
-        try {
-          await saveHomeLocations(currentHomes);
-        } catch (rollbackError) {
-          console.error(
-            "No se pudieron restaurar los domicilios tras fallar la limpieza de Parking OK:",
-            rollbackError
-          );
-        }
-      }
-      throw saveError;
-    }
+  if (result.removedCount > 0) {
+    updateCacheAfterWrite(result.remainingEntries, changeVersion);
   }
 
-  return removedCount;
+  return result.removedCount;
 }
 
 /**
  * Vacía los registros de Parking OK y los domicilios que los
  * referencian (quedarían huérfanos, con la matrícula en claro si
- * LOPD está apagado), en la misma transacción multiSet.
+ * LOPD está apagado), en la misma transacción.
  * No modifica las matrículas detectadas ni la configuración del cifrado.
  */
 export async function clearParkingOkEntries(): Promise<void> {
-  const changeVersion = Date.now();
-  const homesPair = await homeLocationsStoragePair([]);
+  const { changeVersion } = await mutateRawParkingOk(async () => {
+    const encryptionEnabled = await isEncryptionEnabled();
+    const password = encryptionEnabled ? await getMasterPassword() : null;
 
-  await AsyncStorage.multiSet([
-    [PARKING_OK_STORAGE_KEY, JSON.stringify([])],
-    [PARKING_OK_CHANGE_VERSION_KEY, String(changeVersion)],
-    homesPair,
-  ]);
+    return {
+      nextParkingOk: [],
+      nextHomes: encodeHomeState([], encryptionEnabled, password ?? undefined),
+      result: undefined,
+    };
+  });
 
-  parkingOkCacheGeneration += 1;
-  cachedParkingOkEntries = [];
-  cachedParkingOkChangeVersion = changeVersion;
-
-  notifyParkingOkChanges();
+  updateCacheAfterWrite([], changeVersion);
 }
