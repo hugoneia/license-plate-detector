@@ -27,7 +27,22 @@ interface PlateContextType {
 
 const PlateContext = createContext<PlateContextType | undefined>(undefined);
 const STORAGE_KEY = "license_plates";
-const BACKUP_KEY = "license_plates_backup";
+
+// Política de backup (Fase 1): no hay backup oculto. Antes cada
+// escritura copiaba el blob completo a "license_plates_backup" en
+// AsyncStorage: duplicaba el consumo contra el techo de la base de
+// datos, nunca se leía en ningún flujo de recuperación y quedaba en
+// claro tras borrar todos los registros o activar LOPD (la migración
+// de cifrado no lo tocaba). La escritura principal es un único
+// setItem sobre SQLite: si falla, el valor anterior permanece, así
+// que la copia no aportaba seguridad real. Solo queda limpiar la
+// clave heredada de instalaciones anteriores.
+const LEGACY_BACKUP_KEY = "license_plates_backup";
+
+/** Elimina el backup oculto heredado, si existe. Idempotente. */
+export async function clearLegacyPlatesBackup(): Promise<void> {
+  await AsyncStorage.removeItem(LEGACY_BACKUP_KEY);
+}
 
 // Mutex / Cola de escrituras serializadas para evitar condiciones de carrera y sobrescrituras concurrentes
 let writeQueue = Promise.resolve();
@@ -98,6 +113,12 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     refreshPlates();
+    // Limpieza única del backup oculto heredado (ver política arriba).
+    // Si falla, se reintenta en el siguiente arranque y también al
+    // borrar todos los registros o cambiar el estado LOPD.
+    void clearLegacyPlatesBackup().catch((error) => {
+      console.error("No se pudo eliminar el backup heredado:", error);
+    });
   }, []);
 
   const getDecryptedPlate = (plateOrEncrypted: string): string => {
@@ -118,7 +139,6 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
       // 1. Lectura autoritaria DENTRO de la cola serializada (elimina la ventana de carrera)
       const {
         plainEntries: currentPlainEntries,
-        rawData: rawCurrent,
         rawEntries: currentRawEntries,
       } = await loadPlainEntriesFromStorage();
       const previousCount = currentPlainEntries.length;
@@ -147,10 +167,8 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // 5. Crear backup local antes de escribir
-      if (rawCurrent) {
-        await AsyncStorage.setItem(BACKUP_KEY, rawCurrent);
-      }
+      // 5. Sin backup previo a la escritura: ver la política de
+      // backup junto a LEGACY_BACKUP_KEY.
 
       // 6. Cifrar si LOPD está activo
       const encryptionActive = await isEncryptionEnabled();
@@ -231,8 +249,19 @@ export function PlateDataProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteAllPlates = async () => {
-    // Operación destructiva explícita: conserva backup y evita la barrera anti-reducción
+    // Operación destructiva explícita: evita la barrera anti-reducción
+    // y limpia también el backup oculto heredado, para que no queden
+    // registros en claro tras "borrar todos". Los domicilios no se
+    // tocan: referencian registros Parking OK, no detecciones, y
+    // tienen su propio borrado (clearParkingOkEntries).
     await executeGuardedOperation(() => [], true);
+    try {
+      await clearLegacyPlatesBackup();
+    } catch (error) {
+      throw new Error(
+        "Los registros se eliminaron, pero no se pudo limpiar el backup heredado. Reinicia la aplicación para reintentarlo."
+      );
+    }
   };
 
   const persistImportedPlates = async (entries: LicensePlateEntry[], replace = false) => {

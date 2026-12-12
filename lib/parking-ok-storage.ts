@@ -8,6 +8,11 @@ import {
   getMasterPassword,
 } from "@/lib/crypto";
 import type { GeoLocation } from "@/types/license-plate";
+import {
+  homeLocationsStoragePair,
+  loadHomeLocations,
+  saveHomeLocations,
+} from "@/lib/home-location-storage";
 
 const PARKING_OK_STORAGE_KEY = "parking_ok_records";
 
@@ -533,22 +538,63 @@ export async function removeParkingOkEntriesForPlates(
     currentEntries.length - remainingEntries.length;
 
   if (removedCount > 0) {
-    await saveParkingOkEntries(remainingEntries);
+    // Los domicilios que apuntaban a los registros eliminados quedan
+    // huérfanos (y con la matrícula en claro si LOPD está apagado):
+    // se retiran en la misma operación, con restauración si el
+    // guardado de Parking OK falla.
+    const removedIds = new Set(
+      currentEntries
+        .filter((entry) =>
+          normalizedPlates.has(normalizeLicensePlate(entry.licensePlate))
+        )
+        .map((entry) => entry.id)
+    );
+    const currentHomes = await loadHomeLocations();
+    const remainingHomes = currentHomes.filter(
+      (home) =>
+        !removedIds.has(home.parkingOkEntryId) &&
+        !normalizedPlates.has(normalizeLicensePlate(home.licensePlate))
+    );
+    const homesChanged = remainingHomes.length !== currentHomes.length;
+
+    if (homesChanged) {
+      await saveHomeLocations(remainingHomes);
+    }
+
+    try {
+      await saveParkingOkEntries(remainingEntries);
+    } catch (saveError) {
+      if (homesChanged) {
+        try {
+          await saveHomeLocations(currentHomes);
+        } catch (rollbackError) {
+          console.error(
+            "No se pudieron restaurar los domicilios tras fallar la limpieza de Parking OK:",
+            rollbackError
+          );
+        }
+      }
+      throw saveError;
+    }
   }
 
   return removedCount;
 }
 
 /**
- * Vacía únicamente los registros de Parking OK.
+ * Vacía los registros de Parking OK y los domicilios que los
+ * referencian (quedarían huérfanos, con la matrícula en claro si
+ * LOPD está apagado), en la misma transacción multiSet.
  * No modifica las matrículas detectadas ni la configuración del cifrado.
  */
 export async function clearParkingOkEntries(): Promise<void> {
   const changeVersion = Date.now();
+  const homesPair = await homeLocationsStoragePair([]);
 
   await AsyncStorage.multiSet([
     [PARKING_OK_STORAGE_KEY, JSON.stringify([])],
     [PARKING_OK_CHANGE_VERSION_KEY, String(changeVersion)],
+    homesPair,
   ]);
 
   parkingOkCacheGeneration += 1;

@@ -272,3 +272,25 @@ export async function migrateHomeLocationEncryption(
 
   await AsyncStorage.setItem(HOME_LOCATION_STORAGE_KEY, serialized);
 }
+
+/**
+ * Par clave/valor listo para un AsyncStorage.multiSet junto a otras
+ * claves (p. ej. vaciar Parking OK y sus domicilios en la misma
+ * transacción). Aplica el cifrado LOPD vigente igual que
+ * saveHomeLocations.
+ */
+export async function homeLocationsStoragePair(
+  entries: HomeLocation[]
+): Promise<[string, string]> {
+  const normalizedEntries = validateEntries(entries);
+  const encryptionEnabled = await isEncryptionEnabled();
+  const password = encryptionEnabled ? await getMasterPassword() : null;
+
+  const serialized = await encodeEntries(
+    normalizedEntries,
+    encryptionEnabled,
+    password ?? undefined
+  );
+
+  return [HOME_LOCATION_STORAGE_KEY, serialized];
+}

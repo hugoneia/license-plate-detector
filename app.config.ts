@@ -77,6 +77,9 @@ const config: ExpoConfig = {
     // android.activityLaunchMode no existe en Expo SDK 54 y se
     // ignoraría (ver plugins/with-main-activity-single-task.js).
     "./plugins/with-main-activity-single-task",
+    // AsyncStorage_db_size_in_MB=50 en gradle.properties (techo de la
+    // BD de AsyncStorage; ver plugins/with-async-storage-size.js).
+    "./plugins/with-async-storage-size",
     "./plugins/with-safe-share-intent",
     [
       "expo-share-intent",

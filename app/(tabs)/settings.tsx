@@ -33,7 +33,7 @@ import { useColors } from "@/hooks/use-colors";
 import type { LicensePlateEntry } from "@/types/license-plate";
 import type { ExclusionZone, ExclusionZonesConfig } from "@/types/exclusion-zone";
 import { validateMasterPassword } from "@/lib/security-validation";
-import { usePlates } from "@/lib/plate-context";
+import { clearLegacyPlatesBackup, usePlates } from "@/lib/plate-context";
 import { normalizeDecimalCommas } from "@/lib/format";
 import {
   formatCsvFileTimestamp,
@@ -2441,6 +2441,18 @@ export default function SettingsScreen() {
                         }
 
                         setEncryptionEnabledState(true);
+
+                        // El backup oculto heredado quedaría en claro
+                        // tras activar LOPD: eliminarlo ahora, no
+                        // esperar al próximo arranque.
+                        let backupCleanupFailed = false;
+                        try {
+                          await clearLegacyPlatesBackup();
+                        } catch (backupError) {
+                          console.error("No se pudo eliminar el backup heredado tras activar LOPD:", backupError);
+                          backupCleanupFailed = true;
+                        }
+
                         let refreshPlatesFailed = false;
 
                         try {
@@ -2455,10 +2467,12 @@ export default function SettingsScreen() {
 
                         closeSecuritySetup();
                         addAlert(
-                          refreshPlatesFailed
-                            ? 'Cifrado LOPD activado y registros cifrados. No se pudo actualizar la lista; vuelve a abrir la pantalla.'
-                            : 'Cifrado LOPD activado y registros cifrados',
-                          'success'
+                          backupCleanupFailed
+                            ? 'Cifrado LOPD activado y registros cifrados, pero no se pudo eliminar el backup heredado en claro. Reinicia la aplicación para reintentarlo.'
+                            : refreshPlatesFailed
+                              ? 'Cifrado LOPD activado y registros cifrados. No se pudo actualizar la lista; vuelve a abrir la pantalla.'
+                              : 'Cifrado LOPD activado y registros cifrados',
+                          backupCleanupFailed ? 'error' : 'success'
                         );
                       } catch (error: any) {
                         console.error(error);
@@ -2584,6 +2598,11 @@ export default function SettingsScreen() {
                         }
 
                         setEncryptionEnabledState(false);
+                        try {
+                          await clearLegacyPlatesBackup();
+                        } catch (backupError) {
+                          console.error("No se pudo eliminar el backup heredado tras desactivar LOPD:", backupError);
+                        }
                         try {
                           await refreshPlates();
                         } catch (refreshError) {
