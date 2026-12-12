@@ -19,14 +19,21 @@ import { createOpaqueId } from "./opaque-id";
 
 let parkingOkImportInProgress = false;
 
+/**
+ * Importa un CSV de Parking OK. Devuelve true solo si el archivo se
+ * procesó (aunque todo fueran duplicados); false si se canceló el
+ * selector, ya había una importación en curso o la importación
+ * falló. La cola de CSV compartidos usa ese resultado para conservar
+ * el archivo y ofrecer reintentar en vez de perderlo.
+ */
 export async function importParkingOkCSV(
   sharedFile: { uri: string; name: string } | undefined,
   addAlert: (message: string, type: "error" | "warning" | "success") => void,
   isImporting: () => boolean,
   onImportingChange: (value: boolean) => void,
-) {
+): Promise<boolean> {
     if (parkingOkImportInProgress || isImporting()) {
-      return;
+      return false;
     }
 
     parkingOkImportInProgress = true;
@@ -49,7 +56,7 @@ export async function importParkingOkCSV(
           !result.assets ||
           result.assets.length === 0
         ) {
-          return;
+          return false;
         }
 
         const file = result.assets[0];
@@ -62,7 +69,7 @@ export async function importParkingOkCSV(
           `El archivo debe tener extensión .csv. Archivo seleccionado: ${fileName}`,
           "error"
         );
-        return;
+        return false;
       }
 
       const csvText = await FileSystem.readAsStringAsync(fileUri);
@@ -76,14 +83,14 @@ export async function importParkingOkCSV(
       if (parsed.errors.length > 0) {
         console.error("Errores al parsear Parking OK CSV:", parsed.errors);
         addAlert("Error al leer el archivo CSV de Parking OK", "error");
-        return;
+        return false;
       }
 
       const data = parsed.data;
 
       if (data.length === 0) {
         addAlert("El archivo CSV no contiene datos", "error");
-        return;
+        return false;
       }
 
       const firstRow = data[0];
@@ -98,7 +105,7 @@ export async function importParkingOkCSV(
       for (const header of requiredHeaders) {
         if (!(header in firstRow)) {
           addAlert(`Encabezado faltante: "${header}"`, "error");
-          return;
+          return false;
         }
       }
 
@@ -127,7 +134,7 @@ export async function importParkingOkCSV(
 
         if (!licensePlate) {
           addAlert(`Línea ${lineNumber}: matrícula vacía`, "error");
-          return;
+          return false;
         }
 
         if (!isValidSpanishPlate(licensePlate)) {
@@ -135,7 +142,7 @@ export async function importParkingOkCSV(
             `Línea ${lineNumber}: Matrícula inválida "${licensePlate}"`,
             "error"
           );
-          return;
+          return false;
         }
 
         const isHomeValue = (row["IS_HOME"] || "").trim().toUpperCase();
@@ -150,7 +157,7 @@ export async function importParkingOkCSV(
             `Línea ${lineNumber}: IS_HOME debe ser "SI" o "NO"`,
             "error"
           );
-          return;
+          return false;
         }
 
         const isHome = hasIsHomeColumn && isHomeValue === "SI";
@@ -160,7 +167,7 @@ export async function importParkingOkCSV(
             `Línea ${lineNumber}: el campo LUGAR debe ser "OK"`,
             "error"
           );
-          return;
+          return false;
         }
 
         const dateParts = dateStr.split("/");
@@ -170,7 +177,7 @@ export async function importParkingOkCSV(
             `Línea ${lineNumber}: Formato de fecha inválido "${dateStr}". Esperado: dd/mm/yyyy`,
             "error"
           );
-          return;
+          return false;
         }
 
         const [day, month, year] = dateParts.map(Number);
@@ -189,7 +196,7 @@ export async function importParkingOkCSV(
             `Línea ${lineNumber}: Fecha inválida "${dateStr}"`,
             "error"
           );
-          return;
+          return false;
         }
 
         const timeParts = timeStr.split(":");
@@ -199,7 +206,7 @@ export async function importParkingOkCSV(
             `Línea ${lineNumber}: Formato de hora inválido "${timeStr}". Esperado: hh:mm:ss`,
             "error"
           );
-          return;
+          return false;
         }
 
         const [hour, minute, second] = timeParts.map(Number);
@@ -219,7 +226,7 @@ export async function importParkingOkCSV(
             `Línea ${lineNumber}: Hora inválida "${timeStr}"`,
             "error"
           );
-          return;
+          return false;
         }
 
         const timestamp = new Date(
@@ -245,7 +252,7 @@ export async function importParkingOkCSV(
             `Línea ${lineNumber}: Fecha u hora inexistente "${dateStr} ${timeStr}"`,
             "error"
           );
-          return;
+          return false;
         }
 
         let location: ParkingOkEntry["location"] = "NO GPS";
@@ -263,7 +270,7 @@ export async function importParkingOkCSV(
               `Línea ${lineNumber}: Formato de coordenadas inválido "${locationStr}". Esperado: "lat,lng" o "NO GPS"`,
               "error"
             );
-            return;
+            return false;
           }
 
           const latitude = Number(coordParts[0].trim());
@@ -281,7 +288,7 @@ export async function importParkingOkCSV(
               `Línea ${lineNumber}: Coordenadas GPS inválidas "${locationStr}"`,
               "error"
             );
-            return;
+            return false;
           }
 
           location = {
@@ -303,7 +310,7 @@ export async function importParkingOkCSV(
 
       if (candidates.length === 0) {
         addAlert("El archivo CSV no contiene registros válidos", "error");
-        return;
+        return false;
       }
 
       const currentEntries = await loadParkingOkEntries();
@@ -370,9 +377,11 @@ export async function importParkingOkCSV(
         `Parking OK: ${plan.addedCount} añadidos, ${plan.homesCreated} domicilios, ${plan.duplicateCount} duplicados y ${skippedHomeCount} domicilios omitidos.`,
         importAlertType
       );
+      return true;
     } catch (error) {
       console.error("Error al importar Parking OK:", error);
       addAlert("Error al importar Parking OK", "error");
+      return false;
     } finally {
       parkingOkImportInProgress = false;
       onImportingChange(false);

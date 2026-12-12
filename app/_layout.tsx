@@ -128,11 +128,19 @@ function RootNavigatorContent({ opaqueIdMigrationFailed }: { opaqueIdMigrationFa
 
     void (async () => {
       try {
-        const pending = await enqueueParkingOkShare({
+        const { pending, queueLength } = await enqueueParkingOkShare({
           uri: sharedFile.path,
           name: sharedFile.fileName,
         });
-        setPendingParkingShare(pending);
+        // Si ya había un CSV en curso, el nuevo espera en cola: no se
+        // pisa el diálogo ni se pierde el anterior.
+        setPendingParkingShare((current) => current ?? pending);
+        if (queueLength > 1) {
+          addAlert(
+            "CSV recibido y guardado en cola: se procesará tras el anterior",
+            "info"
+          );
+        }
         resetShareIntent();
         console.log("[LPD][CSV-QUEUE] CSV copiado a almacenamiento temporal");
       } catch (error) {
@@ -146,9 +154,13 @@ function RootNavigatorContent({ opaqueIdMigrationFailed }: { opaqueIdMigrationFa
 
   // Recuperar una cola creada antes de un cierre, remount o bloqueo.
   useEffect(() => {
-    void loadPendingParkingOkShare().then(setPendingParkingShare).catch((error) => {
-      console.error("[LPD][CSV-QUEUE] No se pudo recuperar la cola", error);
-    });
+    void loadPendingParkingOkShare()
+      .then((pending) =>
+        setPendingParkingShare((current) => current ?? pending)
+      )
+      .catch((error) => {
+        console.error("[LPD][CSV-QUEUE] No se pudo recuperar la cola", error);
+      });
   }, []);
 
   useEffect(() => {
@@ -164,6 +176,69 @@ function RootNavigatorContent({ opaqueIdMigrationFailed }: { opaqueIdMigrationFa
     }
 
     shownShareRef.current = pendingParkingShare.uri;
+
+    // Tras importar con éxito o descartar, se pasa al siguiente CSV
+    // de la cola (si lo hay) y el efecto muestra su diálogo.
+    const advanceQueue = async () => {
+      shownShareRef.current = null;
+      const next = await loadPendingParkingOkShare();
+      setPendingParkingShare(next);
+    };
+
+    const discardPending = async (pending: PendingParkingOkShare) => {
+      await clearPendingParkingOkShare(pending.uri);
+      await advanceQueue();
+    };
+
+    const attemptImport = async (
+      pending: PendingParkingOkShare
+    ): Promise<void> => {
+      let imported = false;
+
+      try {
+        const { importParkingOkCSV } = await import("@/lib/parking-ok-csv-import");
+        const parkingOkChangeStorage = await import("@/lib/parking-ok-storage");
+        const versionBefore = parkingOkChangeStorage.getParkingOkChangeVersion();
+
+        imported = await importParkingOkCSV(
+          { uri: pending.uri, name: pending.name },
+          addAlert,
+          () => false,
+          () => {},
+        );
+
+        await parkingOkChangeStorage.refreshParkingOkChangesAndWait(versionBefore);
+      } catch (error) {
+        console.error("[LPD][CSV-QUEUE] Error importando el CSV encolado", error);
+        imported = false;
+      }
+
+      if (imported) {
+        await discardPending(pending);
+        return;
+      }
+
+      // La importación falló: el CSV se conserva en cola (no se
+      // limpia en un finally) y se ofrece reintentar o descartar.
+      showDialog({
+        title: "No se pudo importar el CSV",
+        message:
+          "El archivo compartido se ha conservado en cola. ¿Quieres reintentar la importación o descartarlo?",
+        buttons: [
+          {
+            text: "Descartar",
+            style: "destructive",
+            onPress: () => discardPending(pending),
+          },
+          {
+            text: "Reintentar",
+            style: "default",
+            onPress: () => attemptImport(pending),
+          },
+        ],
+      });
+    };
+
     showDialog({
       title: "CSV recibido",
       message: "Se ha recibido un archivo CSV de Parking OK. ¿Quieres importarlo?",
@@ -171,35 +246,12 @@ function RootNavigatorContent({ opaqueIdMigrationFailed }: { opaqueIdMigrationFa
         {
           text: "Cancelar",
           style: "cancel",
-          onPress: () => {
-            void clearPendingParkingOkShare();
-            setPendingParkingShare(null);
-            shownShareRef.current = null;
-          },
+          onPress: () => discardPending(pendingParkingShare),
         },
         {
           text: "Importar",
           style: "default",
-          onPress: async () => {
-            try {
-              const { importParkingOkCSV } = await import("@/lib/parking-ok-csv-import");
-              const parkingOkChangeStorage = await import("@/lib/parking-ok-storage");
-              const versionBefore = parkingOkChangeStorage.getParkingOkChangeVersion();
-
-              await importParkingOkCSV(
-                { uri: pendingParkingShare.uri, name: pendingParkingShare.name },
-                addAlert,
-                () => false,
-                () => {},
-              );
-
-              await parkingOkChangeStorage.refreshParkingOkChangesAndWait(versionBefore);
-            } finally {
-              await clearPendingParkingOkShare();
-              setPendingParkingShare(null);
-              shownShareRef.current = null;
-            }
-          },
+          onPress: () => attemptImport(pendingParkingShare),
         },
       ],
     });
