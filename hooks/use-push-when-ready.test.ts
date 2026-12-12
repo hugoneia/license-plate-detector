@@ -98,6 +98,15 @@ describe("decideNextAction", () => {
     ).toBe("wait");
   });
 
+  it("si el contenedor nunca está listo, empuja igualmente tras 3 ticks de espera", () => {
+    expect(
+      decideNextAction({ ...base, reading: ON_HISTORY, containerReady: false, ticks: 3 }),
+    ).toBe("wait");
+    expect(
+      decideNextAction({ ...base, reading: ON_HISTORY, containerReady: false, ticks: 4 }),
+    ).toBe("push");
+  });
+
   it("para en cuanto la ruta está enfocada: sin doble push", () => {
     expect(
       decideNextAction({ ...base, reading: ON_MAP, pushes: 1 }),

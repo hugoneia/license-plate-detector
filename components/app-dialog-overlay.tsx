@@ -25,20 +25,20 @@ export function AppDialogOverlay({
 }: AppDialogOverlayProps) {
   const colors = useColors();
 
-  if (!dialog) {
-    return null;
-  }
-
-  const buttons = dialog.buttons?.length
+  // Modal siempre montado con visible={!!dialog}: montar/desmontar
+  // el Modal con fade es un riesgo conocido de ventana fantasma en
+  // Android que intercepta toques sin verse (botones muertos tras
+  // importar en caliente).
+  const buttons = dialog?.buttons?.length
     ? dialog.buttons
     : [{ text: "Aceptar" }];
 
   const iconColor =
-    dialog.type === "error"
+    dialog?.type === "error"
       ? "#EF4444"
-      : dialog.type === "warning"
+      : dialog?.type === "warning"
       ? "#F59E0B"
-      : dialog.type === "success"
+      : dialog?.type === "success"
       ? "#22C55E"
       : colors.primary;
 
@@ -63,14 +63,15 @@ export function AppDialogOverlay({
 
   return (
     <Modal
-      visible
+      visible={!!dialog}
       transparent
       animationType="fade"
       statusBarTranslucent
       onRequestClose={
-        dialog.cancelable === false ? () => {} : onClose
+        dialog?.cancelable === false ? () => {} : onClose
       }
     >
+      {dialog ? (
       <View style={styles.backdrop}>
         <View
           style={[
@@ -176,6 +177,7 @@ export function AppDialogOverlay({
           </View>
         </View>
       </View>
+      ) : null}
     </Modal>
   );
 }

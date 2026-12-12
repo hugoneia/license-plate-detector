@@ -1,7 +1,11 @@
 import "react-native-get-random-values";
 import "@/global.css";
 import { Stack, usePathname, useRootNavigationState } from "expo-router";
-import { ShareIntentProvider, useShareIntentContext } from "expo-share-intent";
+import {
+  ShareIntentModule,
+  ShareIntentProvider,
+  useShareIntentContext,
+} from "expo-share-intent";
 import { StatusBar } from "expo-status-bar";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useState, useRef } from "react";
@@ -11,6 +15,7 @@ import {
   ActivityIndicator,
   Platform,
   AppState,
+  BackHandler,
   Modal,
   Text,
   View,
@@ -210,6 +215,61 @@ function RootNavigatorContent({
   // evita trabajo repetido en la ventana de re-emisión.
   const queuedShareKeysRef = useRef<Map<string, number>>(new Map());
   const shownShareRef = useRef<string | null>(null);
+  // Retorno en un atras tras importar por share: con singleTask,
+  // LPD vive en su propia tarea y atras recorria la pila JS
+  // interna (detalle, pestanas, mapa) sin llegar a OCR. Al
+  // resolverse el ultimo CSV de la cola se arma el retorno: el
+  // primer atras en la misma ruta mueve la tarea al fondo y
+  // revela la app anterior, conservando el estado de LPD. Si el
+  // usuario navega a otra ruta o pasan 2 minutos, se desarma y
+  // atras vuelve a ser el normal.
+  const shareReturnArmedRef = useRef<{
+    pathname: string | null;
+    at: number;
+  } | null>(null);
+  const dialogRef = useRef(dialog);
+  dialogRef.current = dialog;
+  const pendingShareRef = useRef(pendingParkingShare);
+  pendingShareRef.current = pendingParkingShare;
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener(
+      "hardwareBackPress",
+      () => {
+        const armed = shareReturnArmedRef.current;
+        if (!armed) return false;
+        if (dialogRef.current || pendingShareRef.current) {
+          // Atras lo consume el dialogo; el retorno sigue armado
+          // para cuando se resuelva.
+          return false;
+        }
+        if (
+          pathnameRef.current !== armed.pathname ||
+          Date.now() - armed.at > 120_000
+        ) {
+          shareReturnArmedRef.current = null;
+          return false;
+        }
+        shareReturnArmedRef.current = null;
+        const moveTaskToBack = (
+          ShareIntentModule as unknown as {
+            moveTaskToBack?: () => boolean;
+          } | null
+        )?.moveTaskToBack;
+        if (typeof moveTaskToBack !== "function") return false;
+        try {
+          console.log("[LPD][NAV-DIAG] Atras tras importar: moveTaskToBack");
+          return moveTaskToBack() === true;
+        } catch (error) {
+          console.error("[LPD][NAV-DIAG] moveTaskToBack fallo", error);
+          return false;
+        }
+      }
+    );
+    return () => subscription.remove();
+  }, []);
 
   // El Intent se materializa en almacenamiento temporal inmediatamente. Este
   // efecto no espera a navegación, desbloqueo ni carga de matrículas.
@@ -319,6 +379,9 @@ function RootNavigatorContent({
       setPendingParkingShare((current) =>
         current && current.uri !== fromUri ? current : next
       );
+      if (!next) {
+        shareReturnArmedRef.current = { pathname, at: Date.now() };
+      }
     };
 
     const discardPending = async (pending: PendingParkingOkShare) => {

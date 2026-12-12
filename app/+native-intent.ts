@@ -62,7 +62,7 @@ export async function redirectSystemPath({
     initial,
   });
   try {
-    const traceResult = (reason: string, result: string) => {
+    const traceResult = (reason: string, result: string | null) => {
       console.log("[LPD][NAV-DIAG] redirectSystemPath resultado", {
         reason,
         result,
@@ -102,7 +102,7 @@ export async function redirectSystemPath({
       // volver atrás desde la otra app), que es el crash "Attempted to
       // navigate before mounting the Root Layout". El CSV lo consume
       // ShareIntentProvider, no esta ruta.
-      return traceResult("share-extension", "");
+      return traceResult("share-extension", null);
     }
 
     if (isGenericRootUri) {
@@ -111,7 +111,7 @@ export async function redirectSystemPath({
       // Root Layout, y el arranque en frío ya cae en (tabs) por el anchor;
       // reenviar esta URI haría que Router navegase al anchor y volviese
       // a la pestaña Cámara.
-      return traceResult("generic-root-uri", "");
+      return traceResult("generic-root-uri", null);
     }
 
     if (knownDeepLinkPath !== null) {
@@ -121,12 +121,12 @@ export async function redirectSystemPath({
     // URL desconocida: no pertenece al flujo CSV ni a ninguna ruta de la
     // app. Ignorarla en vez de devolverla tal cual, para que Router no
     // reconstruya el estado de navegación ni resuelva el anchor (tabs).
-    return traceResult("unknown-url", "");
+    return traceResult("unknown-url", null);
   } catch (error) {
     console.error("[LPD][CSV-DIAG] Error procesando native-intent", error);
     console.error("[LPD][NAV-DIAG] redirectSystemPath fallback", {
       initial,
     });
-    return "";
+    return null;
   }
 }

@@ -132,7 +132,7 @@ export function decideNextAction(input: {
     // abort de "pathname cambió", que la confundiría con un cambio
     // de ruta del usuario.
     if (ticks >= MAX_TICKS) return "give-up";
-    return containerReady ? "push" : "wait";
+    return containerReady || ticks > 3 ? "push" : "wait";
   }
   if (
     reading.pathname !== null &&
@@ -142,7 +142,12 @@ export function decideNextAction(input: {
     return "abort";
   }
   if (pushes >= MAX_PUSHES || ticks >= MAX_TICKS) return "give-up";
-  if (!containerReady) return "wait";
+  // Esperar al contenedor como máximo 3 ticks: si el contenedor
+  // global quedó desincronizado tras el intent (isReady false para
+  // siempre), esperar los 10 ticks dejaba el botón muerto sin
+  // empujar ni una vez. Pasado ese margen se empuja igualmente por
+  // la cola del router y se verifica como siempre.
+  if (!containerReady && ticks <= 3) return "wait";
   return "push";
 }
 
@@ -358,6 +363,17 @@ export function usePushWhenReady() {
       };
       InteractionManager.runAfterInteractions(start);
       setTimeout(start, INTERACTION_TIMEOUT_MS);
+      // Watchdog: si ningún tick llegó a correr (rAF retenido), el
+      // destino no debe quedar marcado en curso para siempre.
+      setTimeout(() => {
+        if (isCurrentAttempt() && ticks === 0) {
+          console.warn(
+            "[LPD][NAV] Watchdog: ningún tick corrió; se libera el destino",
+            hrefKey,
+          );
+          finish();
+        }
+      }, 6000);
     },
     [router],
   );
