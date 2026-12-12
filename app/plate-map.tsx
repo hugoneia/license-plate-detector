@@ -1,6 +1,5 @@
 import Constants from "expo-constants";
 import { useCallback, useRef, useState, useMemo, useEffect } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Haptics from "expo-haptics";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import {
@@ -25,6 +24,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useColors } from "@/hooks/use-colors";
 import { formatCoords } from "@/lib/format";
+import { loadExclusionZonesConfig } from "@/lib/exclusion-zone-storage";
+import {
+  loadHistoryDateFilterRaw,
+  loadMapPreferences as loadStoredMapPreferences,
+  loadSpecialOptionsVisible,
+  saveMapClusteringEnabled,
+  saveMapDarkMode,
+} from "@/lib/preferences-storage";
 import {
   SPANISH_PLATE_REGEX,
   normalizePlateCompact,
@@ -68,11 +75,6 @@ type MapLicensePlateEntry = LicensePlateEntry & {
 
 const cartoApiKey = Constants.expoConfig?.extra?.cartoApiKey || "";
 
-const EXCLUSION_ZONES_KEY = "exclusion_zones";
-const MAP_CLUSTERING_KEY = "map_clustering_enabled";
-const MAP_DARK_MODE_KEY = "map_dark_mode_enabled";
-const HISTORY_DATE_FILTER_KEY = "history_date_filter";
-const SPECIAL_OPTIONS_STORAGE_KEY = "special_options_visible";
 
 // Configuración del catálogo que se inyecta en el JavaScript del mapa.
 // Los valores proceden directamente de constants/parking-types.ts.
@@ -778,9 +780,7 @@ export default function PlateMapScreen() {
   useEffect(() => {
     const loadHistoryDateFilterState = async () => {
       try {
-        const stored = await AsyncStorage.getItem(
-          HISTORY_DATE_FILTER_KEY
-        );
+        const stored = await loadHistoryDateFilterRaw();
 
         if (!stored) {
           setHasHistoryDateFilter(false);
@@ -808,22 +808,14 @@ export default function PlateMapScreen() {
   useEffect(() => {
     const loadMapPreferences = async () => {
       try {
-        const [clusteringValue, darkModeValue] =
-          await Promise.all([
-            AsyncStorage.getItem(MAP_CLUSTERING_KEY),
-            AsyncStorage.getItem(MAP_DARK_MODE_KEY),
-          ]);
+        const { clustering, darkMode } = await loadStoredMapPreferences();
 
-        if (clusteringValue !== null) {
-          setIsMapClusteringEnabled(
-            clusteringValue !== "false"
-          );
+        if (clustering !== null) {
+          setIsMapClusteringEnabled(clustering);
         }
 
-        if (darkModeValue !== null) {
-          setIsMapDarkMode(
-            darkModeValue === "true"
-          );
+        if (darkMode !== null) {
+          setIsMapDarkMode(darkMode);
         }
       } catch (error) {
         console.error(
@@ -885,10 +877,7 @@ export default function PlateMapScreen() {
     setIsMapClusteringEnabled(nextValue);
 
     try {
-      await AsyncStorage.setItem(
-        MAP_CLUSTERING_KEY,
-        String(nextValue)
-      );
+      await saveMapClusteringEnabled(nextValue);
     } catch (error) {
       console.error(
         "Error guardando preferencia de clustering:",
@@ -903,10 +892,7 @@ export default function PlateMapScreen() {
     setIsMapDarkMode(nextValue);
 
     try {
-      await AsyncStorage.setItem(
-        MAP_DARK_MODE_KEY,
-        String(nextValue)
-      );
+      await saveMapDarkMode(nextValue);
     } catch (error) {
       console.error(
         "Error guardando preferencia de tema del mapa:",
@@ -965,9 +951,7 @@ export default function PlateMapScreen() {
   const filterEntriesByHistoryDate = useCallback(
     async (entries: LicensePlateEntry[]) => {
       try {
-        const stored = await AsyncStorage.getItem(
-          HISTORY_DATE_FILTER_KEY
-        );
+        const stored = await loadHistoryDateFilterRaw();
 
         if (!stored) {
           return entries;
@@ -1046,15 +1030,10 @@ export default function PlateMapScreen() {
   const loadExclusionZones = useCallback(
     async () => {
       try {
-        const data =
-          await AsyncStorage.getItem(
-            EXCLUSION_ZONES_KEY
-          );
+        const data = await loadExclusionZonesConfig();
 
         if (data) {
-          setExclusionZonesConfig(
-            JSON.parse(data)
-          );
+          setExclusionZonesConfig(data);
         }
       } catch (error) {
         console.error(
@@ -1124,10 +1103,7 @@ export default function PlateMapScreen() {
 
         let loadedHomeLocations: HomeLocation[] = [];
 
-        const storedSpecialOptions = await AsyncStorage.getItem(
-          SPECIAL_OPTIONS_STORAGE_KEY
-        );
-        setSpecialOptionsEnabled(storedSpecialOptions === "true");
+        setSpecialOptionsEnabled(await loadSpecialOptionsVisible());
 
         try {
           loadedHomeLocations = await loadHomeLocations();
@@ -1148,10 +1124,7 @@ export default function PlateMapScreen() {
 
         // Actualizar el indicador del filtro de fechas cada vez
         // que el mapa recupera el foco.
-        const storedDateFilter =
-          await AsyncStorage.getItem(
-            HISTORY_DATE_FILTER_KEY
-          );
+        const storedDateFilter = await loadHistoryDateFilterRaw();
 
         if (storedDateFilter) {
           const parsedDateFilter =

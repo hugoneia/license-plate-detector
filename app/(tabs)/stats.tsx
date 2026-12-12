@@ -1,6 +1,5 @@
 import { View, Text, ScrollView, TouchableOpacity, FlatList } from "react-native";
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Haptics from "expo-haptics";
 import { useFocusEffect } from "expo-router";
 import { AppState, type AppStateStatus, Linking, Platform } from "react-native";
@@ -17,13 +16,13 @@ import { formatCoords, formatDateEs, formatTimeEs } from "@/lib/format";
 import type { ExclusionZonesConfig } from "@/types/exclusion-zone";
 import { isInAnyExclusionZone } from "@/types/exclusion-zone";
 import { usePlates } from "@/lib/plate-context";
+import { loadExclusionZonesConfig } from "@/lib/exclusion-zone-storage";
 import { usePlateAnonymization } from "@/lib/plate-anonymization-context";
 import {
 PARKING_TYPE_LIST,
 getParkingType,
 } from "@/constants/parking-types";
 
-const EXCLUSION_ZONES_KEY = "exclusion_zones";
 
 export default function StatsScreen() {
 const { plates, isLoading: contextLoading } = usePlates();
@@ -190,10 +189,10 @@ setIsLoading(contextLoading);
 
 async function loadExclusionZones() {
 try {
-const data = await AsyncStorage.getItem(EXCLUSION_ZONES_KEY);
+const data = await loadExclusionZonesConfig();
 
   if (data) {
-    setExclusionZonesConfig(JSON.parse(data));
+    setExclusionZonesConfig(data);
   }
 } catch (error) {
   console.error("Error loading exclusion zones:", error);

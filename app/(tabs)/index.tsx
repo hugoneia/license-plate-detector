@@ -1,4 +1,8 @@
 import { useState, useCallback, useEffect, useRef } from "react";
+import {
+  loadCameraZoomPreference,
+  saveCameraZoomPreference,
+} from "@/lib/preferences-storage";
 import { InteractionManager } from "react-native";
 import { useFocusEffect, useIsFocused } from "@react-navigation/native";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -15,7 +19,6 @@ import {
 import * as Haptics from "expo-haptics";
 import * as Location from "expo-location";
 import { MaterialIcons } from "@expo/vector-icons";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { ScreenContainer } from "@/components/screen-container";
 import { QuickEntryModal } from "@/components/quick-entry-modal";
 import { useAlerts } from "@/hooks/use-alerts";
@@ -31,7 +34,6 @@ import { extractSpanishPlateFromOcr } from "@/lib/license-plate-ocr";
 
 const APP_VERSION = Constants.expoConfig?.version || "1.0.0";
 
-const ZOOM_STORAGE_KEY = "camera_zoom_preference";
 
 const ZOOM_PRESETS = [
   { label: "x1", value: 0 },
@@ -202,7 +204,7 @@ export default function CameraScreen() {
 
     const loadZoomPreference = async () => {
       try {
-        const storedZoom = await AsyncStorage.getItem(ZOOM_STORAGE_KEY);
+        const storedZoom = await loadCameraZoomPreference();
 
         if (cancelled) return;
 
@@ -253,7 +255,7 @@ export default function CameraScreen() {
   useEffect(() => {
     if (!zoomPreferenceReady) return;
 
-    void AsyncStorage.setItem(ZOOM_STORAGE_KEY, zoom.toString()).catch((error) => {
+    void saveCameraZoomPreference(zoom).catch((error) => {
       console.error("Error saving zoom preference:", error);
     });
   }, [zoom, zoomPreferenceReady]);

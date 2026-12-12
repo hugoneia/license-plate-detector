@@ -43,6 +43,14 @@ import {
   serializePlateCsv,
 } from "@/lib/csv-serializers";
 import { shareCsvFile } from "@/lib/share-csv";
+import {
+  loadExclusionZonesConfig,
+  saveExclusionZonesConfig,
+} from "@/lib/exclusion-zone-storage";
+import {
+  loadSpecialOptionsVisible,
+  saveSpecialOptionsVisible,
+} from "@/lib/preferences-storage";
 import { useLock } from "@/lib/lock-context";
 import {
   isValidSpanishPlate,
@@ -171,9 +179,7 @@ function decryptPlateForMigration(
   return decrypted;
 }
 
-const EXCLUSION_ZONES_KEY = "exclusion_zones";
 const APP_VERSION = Constants.expoConfig?.version || "1.0.0";
-const SPECIAL_OPTIONS_STORAGE_KEY = "special_options_visible";
 
 // Campo de contraseña/PIN con icono de ojo para mostrar/ocultar lo escrito.
 // Componente a nivel de módulo (no dentro de SettingsScreen) para que su
@@ -308,9 +314,9 @@ export default function SettingsScreen() {
 
     async function loadSpecialOptionsPreference() {
       try {
-        const saved = await AsyncStorage.getItem(SPECIAL_OPTIONS_STORAGE_KEY);
+        const saved = await loadSpecialOptionsVisible();
         if (mounted) {
-          setShowSpecialOptions(saved === "true");
+          setShowSpecialOptions(saved);
         }
       } catch (error) {
         console.error("Error leyendo opciones especiales:", error);
@@ -349,10 +355,7 @@ export default function SettingsScreen() {
     specialOptionsSavingRef.current = true;
 
     try {
-      await AsyncStorage.setItem(
-        SPECIAL_OPTIONS_STORAGE_KEY,
-        nextVisible ? "true" : "false"
-      );
+      await saveSpecialOptionsVisible(nextVisible);
 
       setShowSpecialOptions(nextVisible);
 
@@ -495,9 +498,9 @@ export default function SettingsScreen() {
 
   async function loadExclusionZones() {
     try {
-      const data = await AsyncStorage.getItem(EXCLUSION_ZONES_KEY);
+      const data = await loadExclusionZonesConfig();
       if (data) {
-        setExclusionZonesConfig(JSON.parse(data));
+        setExclusionZonesConfig(data);
       }
     } catch (error) {
       console.error("Error loading exclusion zones:", error);
@@ -508,7 +511,7 @@ export default function SettingsScreen() {
 
   async function saveExclusionZones(config: ExclusionZonesConfig) {
     try {
-      await AsyncStorage.setItem(EXCLUSION_ZONES_KEY, JSON.stringify(config));
+      await saveExclusionZonesConfig(config);
       setExclusionZonesConfig(config);
     } catch (error) {
       console.error("Error saving exclusion zones:", error);
@@ -637,7 +640,7 @@ export default function SettingsScreen() {
     setExclusionZonesConfig(newConfig);
     
     // Guardar en AsyncStorage de forma asíncrona sin bloquear UI
-    AsyncStorage.setItem(EXCLUSION_ZONES_KEY, JSON.stringify(newConfig)).catch((error) => {
+    saveExclusionZonesConfig(newConfig).catch((error) => {
       console.error("Error saving zone toggle:", error);
       addAlert("Error al guardar cambios", "error");
     });
@@ -1713,7 +1716,7 @@ export default function SettingsScreen() {
                   setExclusionZonesConfig(newConfig);
                   
                   // Guardar en AsyncStorage sin bloquear UI
-                  AsyncStorage.setItem(EXCLUSION_ZONES_KEY, JSON.stringify(newConfig)).catch((error) => {
+                  saveExclusionZonesConfig(newConfig).catch((error) => {
                     console.error("Error saving master toggle:", error);
                     addAlert("Error al guardar cambios", "error");
                   });

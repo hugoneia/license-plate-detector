@@ -1,6 +1,5 @@
 import { AlertsModalLayer } from "@/components/alerts-overlay";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import * as Location from "expo-location";
@@ -41,6 +40,12 @@ import {
 import { groupLicensePlates } from "@/lib/grouping";
 import { formatCoords } from "@/lib/format";
 import { serializePlateCsv } from "@/lib/csv-serializers";
+import {
+  clearHistoryDateFilter,
+  loadHistoryDateFilterRaw,
+  loadSpecialOptionsVisible,
+  saveHistoryDateFilter,
+} from "@/lib/preferences-storage";
 import { shareCsvFile } from "@/lib/share-csv";
 import {
   autocompletePlateWithLeadingZeros,
@@ -81,8 +86,6 @@ import {
   type HomeLocation,
 } from "@/lib/home-location-storage";
 
-const HISTORY_DATE_FILTER_KEY = "history_date_filter";
-const SPECIAL_OPTIONS_STORAGE_KEY = "special_options_visible";
 
 const ENTRY_HIGHLIGHT_IN_DURATION = 180;
 const ENTRY_HIGHLIGHT_OUT_DURATION = 1400;
@@ -428,7 +431,7 @@ export default function HistoryScreen() {
       // tres veces: tras una escritura la caché ya está al día, y
       // sin cambios se aplica la caché directamente.
       const [specialOptions, storedChangeVersion] = await Promise.all([
-        AsyncStorage.getItem(SPECIAL_OPTIONS_STORAGE_KEY),
+        loadSpecialOptionsVisible(),
         loadParkingOkChangeVersion(),
       ]);
 
@@ -457,13 +460,13 @@ export default function HistoryScreen() {
       parkingOkPlatesCache = normalizedPlates;
       setParkingOkEntries(entries);
       setParkingOkPlates(new Set(normalizedPlates));
-      setSpecialOptionsEnabled(specialOptions === "true");
+      setSpecialOptionsEnabled(specialOptions);
 
       console.log("[LPD][PARKING-QUEUE] Lectura aplicada", {
         requestVersion,
         entries: entries.length,
         uniquePlates: normalizedPlates.size,
-        specialOptionsEnabled: specialOptions === "true",
+        specialOptionsEnabled: specialOptions,
       });
 
       try {
@@ -516,9 +519,7 @@ export default function HistoryScreen() {
 
       const loadHistoryDateFilter = async () => {
         try {
-          const stored = await AsyncStorage.getItem(
-            HISTORY_DATE_FILTER_KEY
-          );
+          const stored = await loadHistoryDateFilterRaw();
 
           if (!stored) {
             setFilterStartDate(null);
@@ -3059,13 +3060,7 @@ export default function HistoryScreen() {
                       setFilterStartDate(selectedStart);
                       setFilterEndDate(selectedEnd);
 
-                      AsyncStorage.setItem(
-                        HISTORY_DATE_FILTER_KEY,
-                        JSON.stringify({
-                          startDate: selectedStart.toISOString(),
-                          endDate: selectedEnd.toISOString(),
-                        })
-                      ).catch((error) =>
+                      saveHistoryDateFilter(selectedStart, selectedEnd).catch((error) =>
                         console.error(
                           "Error al guardar el filtro de fechas:",
                           error
@@ -3146,13 +3141,7 @@ export default function HistoryScreen() {
                       setFilterStartDate(selectedStart);
                       setFilterEndDate(selectedEnd);
 
-                      AsyncStorage.setItem(
-                        HISTORY_DATE_FILTER_KEY,
-                        JSON.stringify({
-                          startDate: selectedStart.toISOString(),
-                          endDate: selectedEnd.toISOString(),
-                        })
-                      ).catch((error) =>
+                      saveHistoryDateFilter(selectedStart, selectedEnd).catch((error) =>
                         console.error(
                           "Error al guardar el filtro de fechas:",
                           error
@@ -3172,9 +3161,7 @@ export default function HistoryScreen() {
                   setFilterEndDate(null);
 
                   try {
-                    await AsyncStorage.removeItem(
-                      HISTORY_DATE_FILTER_KEY
-                    );
+                    await clearHistoryDateFilter();
                   } catch (error) {
                     console.error(
                       "Error al limpiar el filtro de fechas:",
