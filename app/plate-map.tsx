@@ -1721,9 +1721,12 @@ export default function PlateMapScreen() {
     setParkingOkGpsEditorVisible(true);
   }
 
-  async function saveParkingOkGps(latitude: number, longitude: number) {
+  async function saveParkingOkGps(
+    latitude: number | null,
+    longitude: number | null
+  ): Promise<boolean> {
     if (!parkingOkGpsEditingId || !specialOptionsEnabled) {
-      return;
+      return false;
     }
 
     try {
@@ -1740,11 +1743,14 @@ export default function PlateMapScreen() {
         entry.id === parkingOkGpsEditingId
           ? {
               ...entry,
-              location: {
-                latitude,
-                longitude,
-                timestamp: Date.now(),
-              },
+              location:
+                latitude === null || longitude === null
+                  ? ("NO GPS" as const)
+                  : {
+                      latitude,
+                      longitude,
+                      timestamp: Date.now(),
+                    },
             }
           : entry
       );
@@ -1765,9 +1771,11 @@ export default function PlateMapScreen() {
       }
 
       addAlert("Coordenadas GPS actualizadas", "success");
+      return true;
     } catch (error) {
       console.error("Error al guardar coordenadas PARKING OK:", error);
       addAlert("No se pudieron guardar las coordenadas GPS", "error");
+      return false;
     }
   }
 

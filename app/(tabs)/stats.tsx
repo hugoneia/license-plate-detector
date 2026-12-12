@@ -64,8 +64,9 @@ return rawEntries.filter((entry) => {
 
   if (
     typeof entry.location === "object" &&
-    entry.location.latitude &&
-    entry.location.longitude
+    entry.location !== null &&
+    Number.isFinite(entry.location.latitude) &&
+    Number.isFinite(entry.location.longitude)
   ) {
     return !isInAnyExclusionZone(
       entry.location.latitude,

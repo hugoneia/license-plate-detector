@@ -9,11 +9,10 @@ import {
   Platform,
   KeyboardAvoidingView,
 } from "react-native";
-import * as Haptics from "expo-haptics";
 import * as Clipboard from "expo-clipboard";
 import { MaterialIcons } from "@expo/vector-icons";
 import { useColors } from "@/hooks/use-colors";
-import { formatCoords, normalizeDecimalCommas } from "@/lib/format";
+import { formatCoords, parseCoordinateInput } from "@/lib/format";
 import { useAppDialog } from "@/hooks/use-app-dialog";
 
 export interface GPSEditorModalProps {
@@ -21,7 +20,14 @@ export interface GPSEditorModalProps {
   currentLatitude: number | null;
   currentLongitude: number | null;
   onClose: () => void;
-  onSave: (latitude: number, longitude: number) => void;
+  // latitude/longitude a null = dejar el registro sin GPS.
+  // Devuelve true solo si el guardado se confirmó: el modal no se
+  // cierra antes (antes cerraba al instante y un fallo de guardado
+  // dejaba al usuario sin el texto que había pegado).
+  onSave: (
+    latitude: number | null,
+    longitude: number | null
+  ) => Promise<boolean>;
 }
 
 export function GPSEditorModal({
@@ -32,6 +38,7 @@ export function GPSEditorModal({
   onSave,
 }: GPSEditorModalProps) {
   const [coordinates, setCoordinates] = useState("");
+  const [saving, setSaving] = useState(false);
   const textInputRef = useRef<TextInput>(null);
   const colors = useColors();
   const { showDialog } = useAppDialog();
@@ -92,47 +99,9 @@ export function GPSEditorModal({
     }
   }, [visible, currentLatitude, currentLongitude]);
 
-  const normalizeCoordinates = (input: string): string => {
-    // Normalizar comas decimales españolas a puntos
-    // Busca comas rodeadas de números (ej: 40,40 -> 40.40)
-    // Mantiene la coma que separa lat,lng
-    return normalizeDecimalCommas(input);
-  };
-
-  const parseCoordinates = (input: string): { lat: number; lng: number } | null => {
-    try {
-      // Normalizar comas decimales españolas
-      const normalized = normalizeCoordinates(input);
-      
-      // Remove whitespace
-      const cleaned = normalized.trim();
-      
-      // Split by comma
-      const parts = cleaned.split(",");
-      if (parts.length !== 2) {
-        return null;
-      }
-
-      const lat = parseFloat(parts[0].trim());
-      const lng = parseFloat(parts[1].trim());
-
-      if (isNaN(lat) || isNaN(lng)) {
-        return null;
-      }
-
-      // Validate ranges
-      if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-        return null;
-      }
-
-      return { lat, lng };
-    } catch {
-      return null;
-    }
-  };
-
-  const handleSave = () => {
-    const parsed = parseCoordinates(coordinates);
+  const handleSave = async () => {
+    if (saving) return;
+    const parsed = parseCoordinateInput(coordinates);
 
     if (!parsed) {
       showDialog({
@@ -142,8 +111,24 @@ export function GPSEditorModal({
       return;
     }
 
-    onSave(parsed.lat, parsed.lng);
-    onClose();
+    setSaving(true);
+    try {
+      const saved = await onSave(parsed.latitude, parsed.longitude);
+      if (saved) onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClearGps = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const saved = await onSave(null, null);
+      if (saved) onClose();
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleCancel = () => {
@@ -260,6 +245,7 @@ export function GPSEditorModal({
           <View className="flex-row gap-3 pt-2">
             <TouchableOpacity
               onPress={handleCancel}
+              disabled={saving}
               className="flex-1 py-3 rounded-lg border border-border items-center"
               style={{ borderColor: colors.border }}
             >
@@ -267,12 +253,27 @@ export function GPSEditorModal({
             </TouchableOpacity>
             <TouchableOpacity
               onPress={handleSave}
+              disabled={saving}
               className="flex-1 py-3 rounded-lg items-center"
-              style={{ backgroundColor: colors.primary }}
+              style={{ backgroundColor: colors.primary, opacity: saving ? 0.5 : 1 }}
             >
               <Text className="font-semibold text-white">Guardar</Text>
             </TouchableOpacity>
           </View>
+
+          {currentLatitude !== null && currentLongitude !== null && (
+            <TouchableOpacity
+              onPress={handleClearGps}
+              disabled={saving}
+              className="items-center py-1"
+              accessibilityRole="button"
+              accessibilityLabel="Dejar sin GPS"
+            >
+              <Text className="text-sm font-semibold" style={{ color: colors.primary }}>
+                Dejar sin GPS
+              </Text>
+            </TouchableOpacity>
+          )}
           </View>
         </View>
       </KeyboardAvoidingView>

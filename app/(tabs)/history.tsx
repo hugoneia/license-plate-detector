@@ -38,7 +38,7 @@ import {
   getParkingType,
 } from "@/constants/parking-types";
 import { groupLicensePlates } from "@/lib/grouping";
-import { formatCoords } from "@/lib/format";
+import { formatCoords, formatLocalDateTimeInput } from "@/lib/format";
 import { serializePlateCsv } from "@/lib/csv-serializers";
 import {
   encryptPlate,
@@ -644,11 +644,19 @@ export default function HistoryScreen() {
     location: GeoLocation | "NO GPS" | undefined,
     plate?: string
   ) {
-    // Si hay ubicación válida, abrirla directamente
+    // Solo se abre la ubicación de este registro. Antes, si era
+    // "NO GPS", se buscaba la última ubicación de cualquier otra
+    // matrícula y se abría etiquetada con esta: parecía su posición
+    // y no lo era. Latitud/longitud 0 son coordenadas válidas.
     if (
       location &&
       location !== "NO GPS" &&
-      location.latitude
+      Number.isFinite(location.latitude) &&
+      Number.isFinite(location.longitude) &&
+      location.latitude >= -90 &&
+      location.latitude <= 90 &&
+      location.longitude >= -180 &&
+      location.longitude <= 180
     ) {
       const { latitude, longitude } = location;
       const plateLabel = plate || "Vehículo";
@@ -677,50 +685,6 @@ export default function HistoryScreen() {
       return;
     }
 
-    // Si es "NO GPS", buscar última ubicación registrada
-    // sin obtener en tiempo real
-    if (grouped.length > 0) {
-      for (const group of grouped) {
-        for (let i = group.entries.length - 1; i >= 0; i--) {
-          const entry = group.entries[i];
-
-          if (
-            entry.location &&
-            entry.location !== "NO GPS" &&
-            typeof entry.location === "object" &&
-            entry.location.latitude
-          ) {
-            const { latitude, longitude } = entry.location;
-            const plateLabel =
-              plate || "Última Ubicación Registrada";
-
-            const scheme =
-              Platform.OS === "ios"
-                ? "maps:0,0?q="
-                : "geo:0,0?q=";
-
-            const latLng = `${latitude},${longitude}`;
-
-            const url = Platform.select({
-              ios: `${scheme}${plateLabel}@${latLng}&z=21`,
-              android: `${scheme}${latLng}(${plateLabel})?z=21`,
-            });
-
-            if (url) {
-              Linking.openURL(url).catch(() => {
-                addAlert(
-                  "No se pudo abrir la aplicación de mapas",
-                  "error"
-                );
-              });
-            }
-
-            return;
-          }
-        }
-      }
-    }
-
     addAlert(
       "No hay ubicación disponible. Registra una detección con coordenadas.",
       "info"
@@ -742,13 +706,16 @@ export default function HistoryScreen() {
   }
 
   async function handleGpsSave(
-    latitude: number,
-    longitude: number
-  ) {
-    if (!gpsEditingId) return;
+    latitude: number | null,
+    longitude: number | null
+  ): Promise<boolean> {
+    if (!gpsEditingId) return false;
 
     try {
-      const location = { latitude, longitude };
+      const location =
+        latitude === null || longitude === null
+          ? ("NO GPS" as const)
+          : { latitude, longitude };
 
       if (isParkingOkCommand) {
         await updateParkingOkEntry(gpsEditingId, { location });
@@ -762,6 +729,7 @@ export default function HistoryScreen() {
         "Ubicación actualizada correctamente",
         "success"
       );
+      return true;
     } catch (error) {
       console.error("Error:", error);
 
@@ -769,6 +737,7 @@ export default function HistoryScreen() {
         "No se pudo actualizar la ubicación",
         "error"
       );
+      return false;
     }
   }
 
@@ -776,17 +745,12 @@ export default function HistoryScreen() {
     entryId: string,
     currentTimestamp: number
   ) {
-    const date = new Date(currentTimestamp);
-    const dateStr = date.toISOString().split("T")[0];
-    const timeStr = date.toTimeString().split(" ")[0];
-
-    const now = new Date();
-    const nowDateStr = now.toISOString().split("T")[0];
-    const nowTimeStr = now.toTimeString().split(" ")[0];
-
+    // Fecha y hora en local (formatLocalDateTimeInput): mezclar la
+    // fecha UTC con la hora local desplazaba el día cerca de
+    // medianoche.
     setDateEditingId(entryId);
-    setDateEditingValue(`${dateStr} ${timeStr}`);
-    setDateEditingPlaceholder(`${nowDateStr} ${nowTimeStr}`);
+    setDateEditingValue(formatLocalDateTimeInput(new Date(currentTimestamp)));
+    setDateEditingPlaceholder(formatLocalDateTimeInput(new Date()));
     setDateEditorVisible(true);
   }
 
@@ -2868,12 +2832,8 @@ export default function HistoryScreen() {
       {/* GPS Editor Modal */}
       <GPSEditorModal
         visible={gpsEditorVisible}
-        currentLatitude={
-          gpsEditingLocation?.latitude || 0
-        }
-        currentLongitude={
-          gpsEditingLocation?.longitude || 0
-        }
+        currentLatitude={gpsEditingLocation?.latitude ?? null}
+        currentLongitude={gpsEditingLocation?.longitude ?? null}
         onClose={() => {
           setGpsEditorVisible(false);
           setGpsEditingId(null);
