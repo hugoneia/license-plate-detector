@@ -12,11 +12,7 @@ import { useAppDialog } from "@/hooks/use-app-dialog";
 import { useBackHandler } from "@/hooks/use-back-handler";
 import { usePushWhenReady } from "@/hooks/use-push-when-ready";
 import type { LicensePlateEntry, GroupedLicensePlate } from "@/types/license-plate";
-import {
-groupLicensePlates,
-getUniquePlateStats,
-getTopPlatesByDetections,
-} from "@/lib/grouping";
+import { groupLicensePlates } from "@/lib/grouping";
 import type { ExclusionZonesConfig } from "@/types/exclusion-zone";
 import { isInAnyExclusionZone } from "@/types/exclusion-zone";
 import { usePlates } from "@/lib/plate-context";
@@ -83,55 +79,71 @@ return rawEntries.filter((entry) => {
 
 }, [rawEntries, exclusionZonesConfig]);
 
-// Memoizar cálculos costosos basados en visibleEntries.
-const grouped = useMemo(
-() => groupLicensePlates(visibleEntries),
-[visibleEntries]
+// Una sola agrupación: antes se agrupaba 4 veces (grouped,
+// uniqueStats, topPlates y totalStatsNoFilter) y parkingTypeStats
+// hacía 8 filter completos. Mismos valores y mismo desempate del
+// TOP 5 (sort estable sobre grupos ordenados por lastSeen desc).
+const {
+uniqueStats,
+topPlates,
+allByCount,
+totalStatsNoFilter,
+parkingTypeStats,
+} = useMemo(() => {
+const grouped = groupLicensePlates(visibleEntries);
+const allByCount = [...grouped].sort((a, b) => b.count - a.count);
+const totalUnique = grouped.length;
+const totalDetections = visibleEntries.length;
+const uniqueStats = {
+totalUnique,
+totalDetections,
+averageDetectionsPerPlate:
+totalUnique > 0
+? Math.round((totalDetections / totalUnique) * 100) / 100
+: 0,
+mostDetectedPlate: grouped.length > 0 ? grouped[0] : null,
+};
+const totalStatsNoFilter = {
+totalDetections: rawEntries.length,
+totalUnique:
+visibleEntries === rawEntries
+? totalUnique
+: new Set(rawEntries.map((entry) => entry.licensePlate.toUpperCase()))
+.size,
+};
+const rawCounts = new Map<string, number>();
+for (const entry of rawEntries) {
+if (entry.parkingLocation) {
+rawCounts.set(
+entry.parkingLocation,
+(rawCounts.get(entry.parkingLocation) ?? 0) + 1
 );
-
-const uniqueStats = useMemo(
-() => getUniquePlateStats(visibleEntries),
-[visibleEntries]
+}
+}
+const visibleCounts = new Map<string, number>();
+for (const entry of visibleEntries) {
+if (entry.parkingLocation) {
+visibleCounts.set(
+entry.parkingLocation,
+(visibleCounts.get(entry.parkingLocation) ?? 0) + 1
 );
-
-const topPlates = useMemo(
-() => getTopPlatesByDetections(visibleEntries, 5),
-[visibleEntries]
-);
-
-const allByCount = useMemo(
-() => grouped.sort((a, b) => b.count - a.count),
-[grouped]
-);
-
-// Estadísticas totales sin filtros.
-const totalStatsNoFilter = useMemo(
-() => getUniquePlateStats(rawEntries),
-[rawEntries]
-);
-
-// Contadores por tipo estadístico, tanto visibles como sin filtro.
-const parkingTypeStats = useMemo(() => {
-return statisticParkingTypes
-  .map((type) => {
-    const total = rawEntries.filter(
-      (entry) => entry.parkingLocation === type.id
-    ).length;
-
-    const visible = visibleEntries.filter(
-      (entry) => entry.parkingLocation === type.id
-    ).length;
-
-    return {
-      type,
-      total,
-      visible,
-      excluded: total - visible,
-    };
-  })
-  .filter(({ visible }) => visible > 0);
-
-}, [statisticParkingTypes, rawEntries, visibleEntries]);
+}
+}
+const parkingTypeStats = statisticParkingTypes
+.map((type) => {
+const total = rawCounts.get(type.id) ?? 0;
+const visible = visibleCounts.get(type.id) ?? 0;
+return { type, total, visible, excluded: total - visible };
+})
+.filter(({ visible }) => visible > 0);
+return {
+uniqueStats,
+topPlates: allByCount.slice(0, 5),
+allByCount,
+totalStatsNoFilter,
+parkingTypeStats,
+};
+}, [visibleEntries, rawEntries, statisticParkingTypes]);
 
 // Calcular registros excluidos por filtro.
 const hasActiveFilters =
@@ -282,11 +294,12 @@ className="mb-2"
       </View>
 
       {/* Lista de detecciones */}
-      <ScrollView
+      <FlatList
+        data={selectedPlate.entries}
+        keyExtractor={(item) => item.id}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 100 }}
-      >
-        {selectedPlate.entries.map((item, index) => {
+        renderItem={({ item, index }) => {
           const date = new Date(item.timestamp);
           const hasGPS =
             typeof item.location === "object" &&
@@ -297,12 +310,7 @@ className="mb-2"
             Number.isFinite(item.location.longitude);
 
           const locationStr =
-            typeof item.location === "object" &&
-            item.location !== null &&
-            typeof item.location.latitude === "number" &&
-            Number.isFinite(item.location.latitude) &&
-            typeof item.location.longitude === "number" &&
-            Number.isFinite(item.location.longitude)
+            hasGPS && typeof item.location === "object" && item.location !== null
               ? `${item.location.latitude.toFixed(4)}, ${item.location.longitude.toFixed(4)}`
               : "NO GPS";
 
@@ -311,10 +319,7 @@ className="mb-2"
           );
 
           return (
-            <View
-              key={item.id}
-              className="bg-surface rounded-2xl p-4 mb-3 border border-border"
-            >
+            <View className="bg-surface rounded-2xl p-4 mb-3 border border-border">
               <View className="flex-row items-center justify-between mb-2">
                 <Text className="font-semibold text-foreground">
                   Detección #
@@ -419,8 +424,8 @@ className="mb-2"
               </View>
             </View>
           );
-        })}
-      </ScrollView>
+        }}
+      />
     </View>
   </ScreenContainer>
 );
