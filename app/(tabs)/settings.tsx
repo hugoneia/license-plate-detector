@@ -37,6 +37,7 @@ import {
   serializePlateCsv,
 } from "@/lib/csv-serializers";
 import { shareCsvFile } from "@/lib/share-csv";
+import { ExportProgressOverlay } from "@/components/export-progress-overlay";
 import {
   isCsvLimitOrTimeoutError,
   readCsvTextWithLimit,
@@ -290,6 +291,36 @@ export default function SettingsScreen() {
   const [isImportingHomeLocations, setIsImportingHomeLocations] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isReadingCSV, setIsReadingCSV] = useState(false);
+  const [isExportingZones, setIsExportingZones] = useState(false);
+  const exportAbortRef = useRef<AbortController | null>(null);
+  const anyExporting =
+    isExporting ||
+    isExportingParkingOk ||
+    isExportingHomeLocations ||
+    isExportingZones;
+
+  // Una sola exportación a la vez: si ya hay una en curso, el
+  // segundo toque no hace nada. El controlador permite cancelar
+  // desde el overlay (antes de abrir el selector no se abre; si
+  // ya se está esperando, desbloquea sin anunciar éxito).
+  function beginExport(): AbortController | null {
+    if (exportAbortRef.current) {
+      return null;
+    }
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    return controller;
+  }
+
+  function endExport(controller: AbortController) {
+    if (exportAbortRef.current === controller) {
+      exportAbortRef.current = null;
+    }
+  }
+
+  function cancelExport() {
+    exportAbortRef.current?.abort();
+  }
   const [importModalVisible, setImportModalVisible] = useState(false);
   const [importMode, setImportMode] = useState<"add" | "replace" | null>(null);
   const [safeDeleteModalVisible, setSafeDeleteModalVisible] = useState(false);
@@ -539,6 +570,9 @@ export default function SettingsScreen() {
 
   // Exportar zonas de exclusión a CSV
   async function exportExclusionZonesCSV() {
+    const controller = beginExport();
+    if (!controller) return;
+    setIsExportingZones(true);
     try {
       if (exclusionZonesConfig.zones.length === 0) {
         addAlert("No hay zonas de exclusión para exportar", "info");
@@ -551,7 +585,8 @@ export default function SettingsScreen() {
       const shared = await shareCsvFile(
         `zonas_exclusion_${Date.now()}.csv`,
         csvContent,
-        "Exportar zonas de exclusión"
+        "Exportar zonas de exclusión",
+        { signal: controller.signal }
       );
       if (shared === "unavailable") {
         addAlert("La función de compartir no está disponible", "info");
@@ -564,6 +599,9 @@ export default function SettingsScreen() {
     } catch (error) {
       console.error("Error al exportar zonas:", error);
       addAlert("Error al exportar zonas", "error");
+    } finally {
+      setIsExportingZones(false);
+      endExport(controller);
     }
   }
 
@@ -702,6 +740,8 @@ export default function SettingsScreen() {
   }, [safeDeleteModalVisible]);
 
   function exportCSV() {
+    const controller = beginExport();
+    if (!controller) return;
     setIsExporting(true);
 
     // Ceder el hilo de JS para que React Native pueda pintar el estado "Exportando..."
@@ -730,10 +770,12 @@ export default function SettingsScreen() {
               ? (plate) => encryptPlate(plate, currentMasterPassword)
               : undefined,
         });
+        if (controller.signal.aborted) return;
         const shared = await shareCsvFile(
           `matrículas_${Date.now()}.csv`,
           csvContent,
-          "Exportar Matrículas"
+          "Exportar Matrículas",
+          { signal: controller.signal }
         );
         if (shared === "unavailable") {
           addAlert("La función de compartir no está disponible en este dispositivo", "info");
@@ -745,11 +787,14 @@ export default function SettingsScreen() {
         addAlert("Error al exportar el archivo", "error");
       } finally {
         setIsExporting(false);
+        endExport(controller);
       }
     }, 50);
   }
 
   async function exportParkingOkCSV() {
+    const controller = beginExport();
+    if (!controller) return;
     setIsExportingParkingOk(true);
 
     try {
@@ -765,10 +810,12 @@ export default function SettingsScreen() {
         quoteCoordinates: true,
         lugarCode: () => "OK",
       });
+      if (controller.signal.aborted) return;
       const shared = await shareCsvFile(
         `parking-ok_${fileDate}.csv`,
         csvContent,
-        "Exportar parking OK"
+        "Exportar parking OK",
+        { signal: controller.signal }
       );
       if (shared === "unavailable") {
         addAlert("La función de compartir no está disponible en este dispositivo", "info");
@@ -780,6 +827,7 @@ export default function SettingsScreen() {
       addAlert("Error al exportar Parking OK", "error");
     } finally {
       setIsExportingParkingOk(false);
+      endExport(controller);
     }
   }
 
@@ -793,6 +841,8 @@ export default function SettingsScreen() {
   }
 
   async function exportHomeLocationsCSV() {
+    const controller = beginExport();
+    if (!controller) return;
     setIsExportingHomeLocations(true);
 
     try {
@@ -850,10 +900,12 @@ export default function SettingsScreen() {
 
       const csvContent = serializeHomeLocationsCsv(rows);
       const fileDate = formatCsvFileTimestamp(new Date());
+      if (controller.signal.aborted) return;
       const shared = await shareCsvFile(
         `domicilios_${fileDate}.csv`,
         csvContent,
-        "Exportar domicilios"
+        "Exportar domicilios",
+        { signal: controller.signal }
       );
       if (shared === "unavailable") {
         addAlert("La función de compartir no está disponible en este dispositivo", "info");
@@ -862,7 +914,7 @@ export default function SettingsScreen() {
       // Solo se avisa de los omitidos; el éxito de compartir no se
       // puede confirmar si el usuario cancela el selector.
       void shared;
-      if (omitted > 0) {
+      if (shared !== "cancelled" && omitted > 0) {
         addAlert(
           `Exportados ${rows.length} domicilio${rows.length === 1 ? "" : "s"}. Se omitieron ${omitted} sin coordenadas GPS válidas`,
           "info"
@@ -873,6 +925,7 @@ export default function SettingsScreen() {
       addAlert("Error al exportar domicilios", "error");
     } finally {
       setIsExportingHomeLocations(false);
+      endExport(controller);
     }
   }
 
@@ -1147,7 +1200,7 @@ export default function SettingsScreen() {
     <ScreenContainer className="p-4">
       <ScrollView
         contentContainerStyle={{ flexGrow: 1 }}
-        scrollEnabled={!isExporting}
+        scrollEnabled={!anyExporting && !isImporting}
       >
         <View className="gap-6">
           {/* Encabezado Ajustes */}
@@ -1207,7 +1260,7 @@ export default function SettingsScreen() {
               <TouchableOpacity
                 className="bg-primary rounded-lg py-3 px-4 flex-row items-center justify-center gap-2"
                 onPress={exportCSV}
-                disabled={isExporting}
+                disabled={anyExporting}
               >
                 <MaterialIcons name="download" size={20} color="#FFFFFF" />
                 <Text className="text-white font-semibold">
@@ -1253,7 +1306,7 @@ export default function SettingsScreen() {
               <TouchableOpacity
                 className="bg-primary rounded-lg py-3 px-4 flex-row items-center justify-center gap-2"
                 onPress={exportParkingOkCSV}
-                disabled={isExportingParkingOk}
+                disabled={anyExporting}
               >
                 <MaterialIcons name="download" size={20} color="#FFFFFF" />
                 <Text className="text-white font-semibold">
@@ -1283,7 +1336,7 @@ export default function SettingsScreen() {
               <TouchableOpacity
                 className="bg-primary rounded-lg py-3 px-4 flex-row items-center justify-center gap-2"
                 onPress={exportHomeLocationsCSV}
-                disabled={isExportingHomeLocations}
+                disabled={anyExporting}
               >
                 <MaterialIcons name="download" size={20} color="#FFFFFF" />
                 <Text className="text-white font-semibold">
@@ -1400,9 +1453,12 @@ export default function SettingsScreen() {
               <TouchableOpacity
                 className="bg-primary rounded-lg py-2 px-3 flex-row items-center justify-center gap-2"
                 onPress={exportExclusionZonesCSV}
+                disabled={anyExporting}
               >
                 <MaterialIcons name="download" size={18} color="#FFFFFF" />
-                <Text className="text-white font-semibold text-sm">Exportar zonas</Text>
+                <Text className="text-white font-semibold text-sm">
+                  {isExportingZones ? "Exportando..." : "Exportar zonas"}
+                </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1555,13 +1611,15 @@ export default function SettingsScreen() {
         </View>
       </ScrollView>
 
-      {(isExporting || isImporting) && (
+      {isImporting && !anyExporting && (
         <View
           className="absolute inset-0 z-50"
           pointerEvents="auto"
-          accessibilityLabel={isExporting ? "Exportación en curso" : "Importación en curso"}
+          accessibilityLabel="Importación en curso"
         />
       )}
+
+      <ExportProgressOverlay visible={anyExporting} onCancel={cancelExport} />
 
       {/* Modal de Selección de Importación */}
       <Modal

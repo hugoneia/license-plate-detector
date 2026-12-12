@@ -19,7 +19,8 @@ vi.mock("react-native", () => ({
   },
 }));
 
-import { waitForShareToSettle } from "@/lib/share-csv";
+import { shareCsvFile, waitForShareToSettle } from "@/lib/share-csv";
+import * as Sharing from "expo-sharing";
 
 function fakeAppState() {
   let listener: ((state: string) => void) | null = null;
@@ -109,5 +110,28 @@ describe("waitForShareToSettle", () => {
     await vi.advanceTimersByTimeAsync(45_000);
     await pending;
     expect(settled).toBe(true);
+  });
+
+  it("cancelar desde el overlay desbloquea sin esperar a shareAsync", async () => {
+    const appState = fakeAppState();
+    const controller = new AbortController();
+    const never = new Promise<void>(() => {});
+    const pending = waitForShareToSettle(never, appState.subscribe, {
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(pending).resolves.toBeUndefined();
+    expect(appState.remove).toHaveBeenCalled();
+  });
+
+  it("shareCsvFile cancelado antes de compartir no abre el selector", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      shareCsvFile("matrículas_1.csv", "a,b", "Exportar", {
+        signal: controller.signal,
+      })
+    ).resolves.toBe("cancelled");
+    expect(Sharing.shareAsync).not.toHaveBeenCalled();
   });
 });

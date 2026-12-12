@@ -50,7 +50,11 @@ type AppStateSubscribe = (
 export function waitForShareToSettle(
   sharePromise: Promise<void>,
   subscribeAppState: AppStateSubscribe,
-  options?: { returnGraceMs?: number; absoluteTimeoutMs?: number }
+  options?: {
+    returnGraceMs?: number;
+    absoluteTimeoutMs?: number;
+    signal?: AbortSignal;
+  }
 ): Promise<void> {
   const returnGraceMs = options?.returnGraceMs ?? SHARE_RETURN_GRACE_MS;
   const absoluteTimeoutMs =
@@ -60,6 +64,19 @@ export function waitForShareToSettle(
     let finished = false;
     let leftForeground = false;
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const onAbort = () => finish();
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        // Cancelado antes de empezar a esperar: no hay nada que
+        // desbloquear, se resuelve en el acto (el llamante mira
+        // signal.aborted para saber que fue cancelación).
+        sharePromise.catch(() => {});
+        resolve();
+        return;
+      }
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
 
     const subscription = subscribeAppState((state) => {
       if (finished) {
@@ -81,6 +98,7 @@ export function waitForShareToSettle(
     const absoluteTimer = setTimeout(finish, absoluteTimeoutMs);
 
     function cleanup() {
+      options?.signal?.removeEventListener("abort", onAbort);
       subscription.remove();
       clearTimeout(absoluteTimer);
       if (graceTimer) {
@@ -148,29 +166,51 @@ async function sweepStaleExports(cacheDirectory: string): Promise<void> {
 export async function shareCsvFile(
   fileName: string,
   content: string,
-  dialogTitle: string
-): Promise<"shared" | "unavailable"> {
+  dialogTitle: string,
+  options?: { signal?: AbortSignal }
+): Promise<"shared" | "unavailable" | "cancelled"> {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    return "cancelled";
+  }
   const cacheDirectory = FileSystem.cacheDirectory;
   if (!cacheDirectory) {
     throw new Error("No está disponible el almacenamiento temporal de la aplicación.");
   }
   await sweepStaleExports(cacheDirectory);
+  if (signal?.aborted) {
+    return "cancelled";
+  }
 
   const tempPath = `${cacheDirectory}${fileName}`;
   await FileSystem.writeAsStringAsync(tempPath, content);
   try {
+    if (signal?.aborted) {
+      return "cancelled";
+    }
     const isAvailable = await Sharing.isAvailableAsync();
     if (!isAvailable) {
       return "unavailable";
+    }
+    if (signal?.aborted) {
+      // Cancelado mientras se preparaba: no se abre el selector.
+      return "cancelled";
     }
     await waitForShareToSettle(
       Sharing.shareAsync(tempPath, {
         mimeType: "text/csv",
         dialogTitle,
       }),
-      (listener) => AppState.addEventListener("change", listener)
+      (listener) => AppState.addEventListener("change", listener),
+      { signal }
     );
-    return "shared";
+    // Si el usuario pulsó Cancelar en el overlay mientras se
+    // esperaba (p. ej. tras volver del selector), la espera se
+    // resuelve por la cancelación y no se anuncia éxito. El
+    // selector del sistema, si sigue abierto, se cancela con su
+    // propio botón; compartir a la propia app sigue desbloqueando
+    // por la red de seguridad de vuelta a primer plano.
+    return signal?.aborted ? "cancelled" : "shared";
   } finally {
     setTimeout(() => {
       void deleteQuietly(tempPath);

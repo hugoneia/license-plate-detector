@@ -52,6 +52,7 @@ import {
   saveHistoryDateFilter,
 } from "@/lib/preferences-storage";
 import { shareCsvFile } from "@/lib/share-csv";
+import { ExportProgressOverlay } from "@/components/export-progress-overlay";
 import { scheduleClipboardClear } from "@/lib/clipboard-expiry";
 import {
   autocompletePlateWithLeadingZeros,
@@ -256,6 +257,8 @@ export default function HistoryScreen() {
   }, [grouped, isCommandMode]);
 
   const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const exportAbortRef = useRef<AbortController | null>(null);
 
   const updateSearchQuery = useCallback((value: string) => {
     const normalized = autocompletePlateWithLeadingZeros(
@@ -1721,6 +1724,12 @@ export default function HistoryScreen() {
   }
 
   async function exportCSV() {
+    if (exportAbortRef.current) {
+      return;
+    }
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setIsExporting(true);
     try {
       if (plates.length === 0) {
         addAlert(
@@ -1758,10 +1767,14 @@ export default function HistoryScreen() {
             ? (plate) => encryptPlate(plate, masterPassword)
             : undefined,
       });
+      if (controller.signal.aborted) {
+        return;
+      }
       const shared = await shareCsvFile(
         `matrículas_${Date.now()}.csv`,
         csvContent,
-        "Exportar Matrículas"
+        "Exportar Matrículas",
+        { signal: controller.signal }
       );
       if (shared === "unavailable") {
         addAlert(
@@ -1780,6 +1793,11 @@ export default function HistoryScreen() {
         "Error al exportar el archivo",
         "error"
       );
+    } finally {
+      setIsExporting(false);
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+      }
     }
   }
 
@@ -2840,6 +2858,11 @@ export default function HistoryScreen() {
   return (
     <>
       {renderContent()}
+
+      <ExportProgressOverlay
+        visible={isExporting}
+        onCancel={() => exportAbortRef.current?.abort()}
+      />
 
       {/* GPS Editor Modal */}
       <GPSEditorModal
