@@ -98,12 +98,55 @@ describe("decideNextAction", () => {
     ).toBe("wait");
   });
 
-  it("si el contenedor nunca está listo, empuja igualmente tras 3 ticks de espera", () => {
+  it("nunca empuja con el contenedor no listo, en ningún tick (ese push cerraba la app vía assertIsReady)", () => {
+    for (const ticks of [1, 3, 4, 10, 15]) {
+      expect(
+        decideNextAction({
+          ...base,
+          reading: ON_HISTORY,
+          containerReady: false,
+          ticks,
+          waits: ticks - 1,
+        }),
+      ).toBe("wait");
+    }
+    // Agotada la espera se abandona sin empujar, no se fuerza.
     expect(
-      decideNextAction({ ...base, reading: ON_HISTORY, containerReady: false, ticks: 3 }),
+      decideNextAction({
+        ...base,
+        reading: ON_HISTORY,
+        containerReady: false,
+        ticks: 16,
+        waits: 15,
+      }),
+    ).toBe("give-up");
+    // Tampoco en la rama de lectura obsoleta "ya en el mapa".
+    expect(
+      decideNextAction({ ...base, reading: ON_MAP, containerReady: false, ticks: 4, waits: 3 }),
     ).toBe("wait");
+    // Ni re-empujando tras un primer push si el contenedor se cae.
     expect(
-      decideNextAction({ ...base, reading: ON_HISTORY, containerReady: false, ticks: 4 }),
+      decideNextAction({
+        ...base,
+        reading: ON_HISTORY,
+        containerReady: false,
+        pushes: 1,
+        ticks: 5,
+        waits: 2,
+      }),
+    ).toBe("wait");
+  });
+
+  it("los ticks de espera no consumen el presupuesto de verificación", () => {
+    // Esperó 15 ticks y el contenedor por fin está listo: empuja.
+    expect(
+      decideNextAction({
+        ...base,
+        reading: ON_HISTORY,
+        containerReady: true,
+        ticks: 16,
+        waits: 15,
+      }),
     ).toBe("push");
   });
 
@@ -149,7 +192,8 @@ describe("decideNextAction", () => {
         ...base,
         reading: ON_HISTORY,
         containerReady: false,
-        ticks: 10,
+        ticks: 16,
+        waits: 15,
       }),
     ).toBe("give-up");
   });

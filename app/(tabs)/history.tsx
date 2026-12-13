@@ -2194,7 +2194,7 @@ export default function HistoryScreen() {
                         plate:
                           selectedPlate.licensePlate,
                       },
-                    });
+                    }, "historial-mapa");
                   }}
                   className="p-3 rounded-lg bg-primary/10"
                 >

@@ -5,7 +5,15 @@ import {
 } from "@/lib/preferences-storage";
 import { InteractionManager } from "react-native";
 import { useFocusEffect, useIsFocused } from "expo-router";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import {
+  useLocalSearchParams,
+  useNavigationContainerRef,
+  useRouter,
+} from "expo-router";
+import {
+  isNavigationReady,
+  runWhenNavigationReady,
+} from "@/lib/navigation-guard";
 import { Camera, useCameraPermissions, CameraView } from "expo-camera";
 import {
   Text,
@@ -79,6 +87,7 @@ function getAlertMessage(licensePlate: string, totalCount: number) {
 export default function CameraScreen() {
   // 1️⃣ TODOS LOS HOOKS DE NAVEGACIÓN Y CONFIGURACIÓN (ZONA SEGURA SUPERIOR)
   const router = useRouter();
+  const navigationContainerRef = useNavigationContainerRef();
   const isFocused = useIsFocused();
   const params = useLocalSearchParams<{ registerPlate?: string }>();
   const [permission, requestPermission] = useCameraPermissions();
@@ -274,9 +283,19 @@ export default function CameraScreen() {
     if (params?.registerPlate && isFocused) {
       setPrefilledPlate(params.registerPlate);
       setQuickEntryVisible(true);
-      router.setParams({ registerPlate: undefined });
+      // setParams llama a assertIsReady() de forma síncrona: con el
+      // navegador raíz aún no listo (remontaje en caliente) lanzaría
+      // "Attempted to navigate before mounting the Root Layout" desde
+      // este efecto y cerraría la app. Se encola hasta que esté listo;
+      // si se pierde el foco antes, se cancela y al volver a enfocar
+      // este efecto lo reintenta (el parámetro sigue presente).
+      return runWhenNavigationReady({
+        isReady: () => isNavigationReady(navigationContainerRef),
+        label: "camara-setParams-registerPlate",
+        action: () => router.setParams({ registerPlate: undefined }),
+      });
     }
-  }, [params?.registerPlate, isFocused, router]);
+  }, [params?.registerPlate, isFocused, router, navigationContainerRef]);
 
   useEffect(() => {
     if (Platform.OS === "web") return;

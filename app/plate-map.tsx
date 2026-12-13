@@ -1,7 +1,15 @@
 import Constants from "expo-constants";
 import { useCallback, useRef, useState, useMemo, useEffect } from "react";
 import * as Haptics from "expo-haptics";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import {
+  useRouter,
+  useLocalSearchParams,
+  useNavigationContainerRef,
+} from "expo-router";
+import {
+  isNavigationReady,
+  runWhenNavigationReady,
+} from "@/lib/navigation-guard";
 import {
   AppState,
   type AppStateStatus,
@@ -830,6 +838,7 @@ export default function PlateMapScreen() {
     useState(false);
 
   const router = useRouter();
+  const navigationContainerRef = useNavigationContainerRef();
   const params = useLocalSearchParams();
 
   const routePlate = Array.isArray(params.plate)
@@ -1743,7 +1752,16 @@ export default function PlateMapScreen() {
       return;
     }
 
-    router.back();
+    // back() llama a assertIsReady() de forma síncrona: con el
+    // navegador raíz no listo (remontaje en caliente) lanzaría
+    // "Attempted to navigate before mounting the Root Layout" y
+    // cerraría la app. Se encola hasta que esté listo; si nunca lo
+    // está, no hace nada y el tap se puede repetir.
+    runWhenNavigationReady({
+      isReady: () => isNavigationReady(navigationContainerRef),
+      label: "mapa-back",
+      action: () => router.back(),
+    });
   }, [
     routePlate,
     isSearchResultActive,
@@ -1751,6 +1769,7 @@ export default function PlateMapScreen() {
     filterEntriesByHistoryDate,
     requestFitBounds,
     router,
+    navigationContainerRef,
   ]);
 
   // Registros que debe mostrar el mapa ahora mismo.

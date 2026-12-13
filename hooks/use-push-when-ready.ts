@@ -6,6 +6,11 @@ import {
   useRouter,
 } from "expo-router";
 
+import {
+  isNavigationReady,
+  runWhenNavigationReady,
+} from "@/lib/navigation-guard";
+
 // Tiempo máximo que se espera a que InteractionManager libere sus
 // interacciones antes de navegar igualmente. Un Animated.loop infinito
 // (p. ej. el pulso del indicador GPS de Cámara) puede retener el handle
@@ -15,15 +20,29 @@ const INTERACTION_TIMEOUT_MS = 300;
 // Cada cuánto se comprueba si el push ha aterrizado (ruta enfocada).
 const VERIFY_INTERVAL_MS = 400;
 // Pushes máximos por tap. router.push en expo-router 57 solo encola la
-// acción (routingQueue): el dispatch ocurre en un efecto del
-// NavigationContainer y, si en ese instante el contenedor aún no está
-// montado (ref.current === null, p. ej. remontándose tras un intent en
-// caliente), la acción se descarta en silencio. Por eso un solo push +
-// un reintento no basta: hay que re-empujar hasta ver la ruta enfocada.
+// acción (routingQueue): el dispatch ocurre en un efecto pasivo del
+// NavigationContainer (useImperativeApiEmitter -> routingQueue.run).
+// Si en ese instante ref.current === null la acción se descarta en
+// silencio, pero si el contenedor está montado y aún no listo
+// (navigationRef.isReady() === false, p. ej. remontándose o
+// desincronizado tras un intent en caliente) getNavigateAction llama
+// a assertIsReady() y LANZA "Attempted to navigate before mounting
+// the Root Layout", cerrando la app. Por eso nunca se empuja con el
+// contenedor no listo (ver lib/navigation-guard): se espera a que
+// esté listo y luego se re-empuja hasta ver la ruta enfocada, por si
+// un push fue descartado en silencio.
 const MAX_PUSHES = 4;
-// Ticks de verificación máximos por tap (~5 s): cubre también la espera
-// a que el contenedor esté listo antes del primer push.
+// Ticks de verificación máximos por tap (~4 s) una vez que el
+// contenedor está listo: no cuentan los ticks de espera a que lo esté.
 const MAX_TICKS = 10;
+// Ticks máximos esperando a que el contenedor esté listo antes de
+// abandonar sin empujar (~6 s). Antes, pasados 3 ticks se empujaba
+// igualmente "por si el contenedor estaba desincronizado": ese push
+// con isReady() === false es el que cerraba la app al vaciarse la
+// cola de expo-router (assertIsReady en getNavigateAction). Si el
+// contenedor nunca se recupera, el botón no abre nada y el tap se
+// puede repetir, pero la app no se cierra.
+const MAX_WAIT_TICKS = 15;
 
 export type PushHref = Parameters<ReturnType<typeof useRouter>["push"]>[0];
 
@@ -98,8 +117,9 @@ export type NextAction = "done" | "abort" | "wait" | "push" | "give-up";
  *   la esperada (el usuario navegó a otra parte o volvió atrás): no
  *   pelear contra él re-empujando.
  * - wait: el contenedor aún no está listo; empujar ahora metería la
- *   acción en la cola para ser descartada si el efecto del contenedor
- *   corre con ref.current === null.
+ *   acción en la cola y, al vaciarla el efecto pasivo del
+ *   contenedor con ref.current !== null e isReady() === false,
+ *   getNavigateAction lanzaría assertIsReady y cerraría la app.
  * - push: listo y la ruta no está enfocada: (re)empujar.
  * - give-up: agotados pushes o ticks.
  */
@@ -110,9 +130,25 @@ export function decideNextAction(input: {
   containerReady: boolean;
   pushes: number;
   ticks: number;
+  // Ticks ya gastados esperando a que el contenedor esté listo; no
+  // consumen el presupuesto de verificación (MAX_TICKS).
+  waits?: number;
 }): NextAction {
-  const { reading, expected, startPathname, containerReady, pushes, ticks } =
-    input;
+  const {
+    reading,
+    expected,
+    startPathname,
+    containerReady,
+    pushes,
+    ticks,
+    waits = 0,
+  } = input;
+  // Guarda global: sin contenedor listo no se empuja jamás, en
+  // ningún tick. Se espera (la navegación legítima se ejecuta en
+  // cuanto esté listo) y, agotada la espera, se abandona sin
+  // navegar en vez de cerrar la app.
+  const waitOrGiveUp = (): NextAction =>
+    waits >= MAX_WAIT_TICKS ? "give-up" : "wait";
   // "Ya enfocado" solo cuenta tras haber empujado, o si el tap ya
   // partía de la ruta esperada. Antes de empujar, viniendo de otra
   // ruta, una lectura que dice "plate-map enfocado" es obsoleta
@@ -130,9 +166,10 @@ export function decideNextAction(input: {
   if (isFocusedOnExpectedRoute(reading, expected) && pushes === 0) {
     // Lectura obsoleta (ver arriba): empujar, sin pasar por el
     // abort de "pathname cambió", que la confundiría con un cambio
-    // de ruta del usuario.
-    if (ticks >= MAX_TICKS) return "give-up";
-    return containerReady || ticks > 3 ? "push" : "wait";
+    // de ruta del usuario. Pero solo con el contenedor listo.
+    if (!containerReady) return waitOrGiveUp();
+    if (ticks - waits >= MAX_TICKS) return "give-up";
+    return "push";
   }
   if (
     reading.pathname !== null &&
@@ -141,13 +178,8 @@ export function decideNextAction(input: {
   ) {
     return "abort";
   }
-  if (pushes >= MAX_PUSHES || ticks >= MAX_TICKS) return "give-up";
-  // Esperar al contenedor como máximo 3 ticks: si el contenedor
-  // global quedó desincronizado tras el intent (isReady false para
-  // siempre), esperar los 10 ticks dejaba el botón muerto sin
-  // empujar ni una vez. Pasado ese margen se empuja igualmente por
-  // la cola del router y se verifica como siempre.
-  if (!containerReady && ticks <= 3) return "wait";
+  if (!containerReady) return waitOrGiveUp();
+  if (pushes >= MAX_PUSHES || ticks - waits >= MAX_TICKS) return "give-up";
   return "push";
 }
 
@@ -157,9 +189,11 @@ export function decideNextAction(input: {
  * animación infinita:
  * - Compite runAfterInteractions con un timeout de 300 ms.
  * - No empuja hasta que el contenedor está listo de verdad
- *   (navigationContainerRef.isReady(), lectura en vivo), en vez de fiarse
- *   de la clave de un estado raíz que en router 57 puede ser una foto
- *   obsoleta.
+ *   (navigationContainerRef.isReady(), lectura en vivo y la misma
+ *   señal que comprueba assertIsReady), en vez de fiarse de la clave
+ *   de un estado raíz que en router 57 puede ser una foto obsoleta.
+ *   Sin excepciones por ticks: empujar con isReady() === false
+ *   cerraba la app al vaciarse la cola de expo-router.
  * - Tras cada push verifica la ruta ENFOCADA (getCurrentRoute en vivo +
  *   usePathname suscrito) y re-empuja hasta MAX_PUSHES veces si el push
  *   fue descartado por la cola del router, comprobando justo antes de
@@ -183,7 +217,7 @@ export function usePushWhenReady() {
   const pendingHrefKeyRef = useRef<string | null>(null);
 
   return useCallback(
-    (href: PushHref) => {
+    (href: PushHref, origin?: string) => {
       const expected = getExpectedRoute(href);
       const hrefKey =
         typeof href === "string" ? href : JSON.stringify(href);
@@ -204,6 +238,10 @@ export function usePushWhenReady() {
       let startPathname = pathnameRef.current ?? null;
       let pushes = 0;
       let ticks = 0;
+      let waits = 0;
+      // Origen del tap para discriminar en logcat qué navegación
+      // era si el crash volviera.
+      const label = origin ?? hrefKey;
 
       const isCurrentAttempt = () => attempt === navigationAttemptRef.current;
       const finish = () => {
@@ -237,15 +275,11 @@ export function usePushWhenReady() {
         return { currentRouteName, pathname: pathnameRef.current ?? null };
       };
 
-      const containerReady = (): boolean => {
-        try {
-          return Boolean(containerRef.current?.isReady());
-        } catch {
-          return false;
-        }
-      };
+      const containerReady = (): boolean =>
+        isNavigationReady(containerRef.current);
 
       console.log("[LPD][NAV] pushWhenReady tap", {
+        origin: label,
         href: hrefKey,
         startPathname,
         containerReady: containerReady(),
@@ -253,12 +287,15 @@ export function usePushWhenReady() {
       });
 
       if (!expected) {
-        // Href sin ruta derivable (p. ej. "/"): push directo sin verificar.
-        try {
-          router.push(href);
-        } catch (error) {
-          console.error("[LPD][NAV] Error en push directo:", error);
-        }
+        // Href sin ruta derivable (p. ej. "/"): push sin verificar,
+        // pero igualmente solo con el navegador raíz listo.
+        runWhenNavigationReady({
+          isReady: containerReady,
+          label: `pushWhenReady-directo:${label}`,
+          action: () => {
+            router.push(href);
+          },
+        });
         finish();
         return;
       }
@@ -276,6 +313,7 @@ export function usePushWhenReady() {
           containerReady: ready,
           pushes,
           ticks,
+          waits,
         });
 
         console.log("[LPD][NAV] verificación", {
@@ -319,20 +357,38 @@ export function usePushWhenReady() {
             return;
           case "give-up":
             console.error(
-              "[LPD][NAV] La ruta no se enfocó tras reintentar; se abandona:",
+              ready
+                ? "[LPD][NAV] La ruta no se enfocó tras reintentar; se abandona:"
+                : "[LPD][NAV] Contenedor nunca listo; se abandona sin empujar (antes este push cerraba la app):",
               expected.pathname,
-              { pushes, ticks, containerReady: ready, focused: reading },
+              { origin: label, pushes, ticks, waits, containerReady: ready, focused: reading },
             );
             finish();
             return;
           case "wait":
+            waits += 1;
             console.log(
               "[LPD][NAV] Contenedor no listo; se espera antes de empujar a",
               expected.pathname,
+              { origin: label, waits },
             );
             setTimeout(tick, VERIFY_INTERVAL_MS);
             return;
           case "push": {
+            // Re-comprobar justo antes de encolar: si el navegador
+            // se desmontó entre la decisión y este instante, se
+            // espera en vez de encolar un push que assertIsReady
+            // convertiría en cierre de la app.
+            if (!containerReady()) {
+              waits += 1;
+              console.warn(
+                "[LPD][NAV] Contenedor dejó de estar listo justo antes de empujar; se espera:",
+                expected.pathname,
+                { origin: label, waits },
+              );
+              setTimeout(tick, VERIFY_INTERVAL_MS);
+              return;
+            }
             pushes += 1;
             console.log(
               pushes === 1
@@ -363,26 +419,27 @@ export function usePushWhenReady() {
       };
       InteractionManager.runAfterInteractions(start);
       setTimeout(start, INTERACTION_TIMEOUT_MS);
-      // Watchdog total: a los 6 s el destino se libera siempre si
+      // Watchdog total: a los 11 s el destino se libera siempre si
       // el intento sigue siendo el actual, hayan corrido ticks o
       // no. Antes solo liberaba si ningún tick había corrido: si
       // los ticks se cortaban a mitad (rAF/timers retenidos tras
       // el intent), pendingHref quedaba marcado para siempre y
       // todo tap posterior al mismo destino se ignoraba como
       // repetido (botones de mapa muertos). Un intento normal
-      // termina en ~4 s (10 ticks x 400 ms), así que 6 s no lo
-      // corta; y si un tap nuevo lo sustituye, este watchdog no
-      // toca el intento nuevo.
+      // termina en ~4 s (10 ticks x 400 ms) y la espera al
+      // contenedor en ~6 s (15 ticks), así que 11 s no lo corta; y
+      // si un tap nuevo lo sustituye, este watchdog no toca el
+      // intento nuevo.
       setTimeout(() => {
         if (isCurrentAttempt()) {
           console.warn(
-            "[LPD][NAV] Watchdog: se libera el destino a los 6 s",
+            "[LPD][NAV] Watchdog: se libera el destino a los 11 s",
             hrefKey,
-            { ticks, pushes },
+            { origin: label, ticks, pushes, waits },
           );
           finish();
         }
-      }, 6000);
+      }, 11000);
     },
     [router],
   );

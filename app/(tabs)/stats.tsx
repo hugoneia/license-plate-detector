@@ -286,7 +286,7 @@ className="mb-2"
                 params: {
                   plate: selectedPlate.licensePlate,
                 },
-              });
+              }, "estadisticas-mapa-placa");
             }}
             className="p-3 rounded-lg bg-primary/10"
           >
@@ -473,7 +473,7 @@ Estadísticas
               );
             }
 
-            pushWhenReady("/(tabs)/settings");
+            pushWhenReady("/(tabs)/settings", "estadisticas-ajustes");
           }}
           className="flex-row items-center gap-1 bg-error/10 rounded-full px-2 py-1 active:opacity-70"
         >
@@ -503,7 +503,7 @@ Estadísticas
           );
         }
 
-        pushWhenReady("/plate-map");
+        pushWhenReady("/plate-map", "estadisticas-mapa");
       }}
       className="bg-primary rounded-xl px-4 py-3 flex-row items-center justify-between"
     >
