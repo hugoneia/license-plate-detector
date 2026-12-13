@@ -20,19 +20,25 @@ import {
  *
  * Ahora hay exactamente un registro persistido:
  *
- *   { pending: {id, uri, name, state, createdAt} | null,
- *     lastResolvedId: string | null, lastResolvedAt: number }
+ *   { pending: {id, uri, name, state, createdAt} | null }
  *
  * - `id` es la huella del CONTENIDO (tamaño + hash), sin el nombre:
  *   la misma emisión con nombre distinto o nulo, o con otra URI,
  *   es el mismo CSV. (Antes el nombre iba en la huella y una
  *   re-emisión con nombre distinto/nulo se colaba como CSV nuevo.)
- * - offer(): si el id coincide con el pendiente o con el último
- *   resuelto (TTL 5 min), la copia nueva se borra y se devuelve el
- *   existente: no hay segundo diálogo posible. Si hay OTRO CSV
- *   pendiente mostrándose/importando, el nuevo no se encola (se
- *   pierde el multi-CSV, como en la versión base) y se avisa con
- *   un toast de "ya hay una importación en curso".
+ * - offer(): si el id coincide con el pendiente del hueco, la
+ *   copia nueva se borra y se devuelve el existente: no hay
+ *   segundo diálogo posible, y el llamante avisa con un toast de
+ *   que ese CSV ya está pendiente (nunca silencio). Si hay OTRO
+ *   CSV pendiente mostrándose/importando, el nuevo no se encola
+ *   (se pierde el multi-CSV, como en la versión base) y se avisa
+ *   con un toast de "ya hay una importación en curso".
+ * - Sin ventana de deduplicación tras resolver: la antigua
+ *   ventana de 5 minutos suprimía en silencio reexportar el mismo
+ *   CSV recién importado/descartado (en frío parecía que la app
+ *   no hacía nada). Resuelto el hueco, compartir el mismo CSV
+ *   vuelve a ofrecer su diálogo. La deduplicación que queda es
+ *   solo dentro del hueco pendiente.
  * - resolve()/claimImport() son idempotentes: resolver dos veces,
  *   reclamar un id ya resuelto o un fichero que ya no existe cierra
  *   en silencio, sin diálogo de reintento.
@@ -46,7 +52,6 @@ const SHARE_SLOT_KEY = "parking_ok_shared_csv_slot";
 // al hueco único en la primera lectura y se borran.
 const LEGACY_QUEUE_KEY = "parking_ok_shared_csv_queue";
 const LEGACY_RESOLVED_KEYS_KEY = "parking_ok_shared_csv_resolved_keys";
-const RESOLVED_TTL_MS = 5 * 60_000;
 
 export type ParkingOkShareState = "pending" | "importing" | "error";
 
@@ -61,14 +66,10 @@ export type PendingParkingOkShare = {
 
 type ShareSlot = {
   pending: PendingParkingOkShare | null;
-  lastResolvedId: string | null;
-  lastResolvedAt: number;
 };
 
 const EMPTY_SLOT: ShareSlot = {
   pending: null,
-  lastResolvedId: null,
-  lastResolvedAt: 0,
 };
 
 /** Hash corto para logs: primeros 8 caracteres hex de la huella. */
@@ -175,16 +176,12 @@ async function readSlot(): Promise<ShareSlot> {
       const parsed: unknown = JSON.parse(stored);
       if (typeof parsed === "object" && parsed !== null) {
         const slot = parsed as Partial<ShareSlot>;
+        // Los registros guardados por versiones anteriores pueden
+        // traer lastResolvedId/lastResolvedAt de la ventana de
+        // deduplicación retirada: se ignoran y desaparecen en la
+        // siguiente escritura.
         return {
           pending: isPendingShare(slot.pending) ? slot.pending : null,
-          lastResolvedId:
-            typeof slot.lastResolvedId === "string"
-              ? slot.lastResolvedId
-              : null,
-          lastResolvedAt:
-            typeof slot.lastResolvedAt === "number"
-              ? slot.lastResolvedAt
-              : 0,
         };
       }
     } catch {
@@ -260,15 +257,10 @@ export type OfferParkingOkShareResult =
     }
   | {
       // El mismo CSV ya está en el hueco: el diálogo ya se muestra
-      // (o se está importando); la copia nueva se ha borrado.
+      // (o se está importando); la copia nueva se ha borrado y el
+      // llamante lo avisa con un toast, nunca en silencio.
       decision: "dedup-pending";
       pending: PendingParkingOkShare;
-    }
-  | {
-      // El mismo CSV ya se importó/descartó hace <5 min: re-emisión
-      // tardía del intent. Sin diálogo.
-      decision: "dedup-resolved";
-      pending: null;
     }
   | {
       // Hay OTRO CSV en el hueco: el nuevo no se encola (un solo
@@ -281,8 +273,9 @@ export type OfferParkingOkShareResult =
  * Ofrece un CSV compartido por intent al hueco único. Copia el
  * contenido a local antes de limpiar el Intent (la importación no
  * depende de que siga viva la URI content://), calcula su huella
- * y decide: nuevo, duplicado del pendiente, duplicado del último
- * resuelto, o descartado porque hay otro en curso.
+ * y decide: nuevo, duplicado del pendiente, o descartado porque
+ * hay otro en curso. Tras resolver no hay memoria del CSV: el
+ * mismo contenido compartido de nuevo entra como nuevo.
  */
 export async function offerParkingOkShare(file: {
   uri: string;
@@ -341,13 +334,6 @@ export async function offerParkingOkShare(file: {
         return { decision: "dedup-pending", pending: slot.pending };
       }
 
-      if (
-        slot.lastResolvedId === id &&
-        Date.now() - slot.lastResolvedAt < RESOLVED_TTL_MS
-      ) {
-        return { decision: "dedup-resolved", pending: null };
-      }
-
       if (slot.pending) {
         // Otro CSV mostrándose/importando/en error: un solo hueco.
         // Si su fichero ya no existe, el hueco está muerto y se
@@ -356,8 +342,6 @@ export async function offerParkingOkShare(file: {
         if (info.exists) {
           return { decision: "busy-drop", pending: slot.pending };
         }
-        slot.lastResolvedId = slot.pending.id;
-        slot.lastResolvedAt = Date.now();
         slot.pending = null;
       }
 
@@ -383,8 +367,8 @@ export async function offerParkingOkShare(file: {
 
 /**
  * Pendiente actual del hueco, o null. Si su fichero ya no existe,
- * el hueco se cierra en silencio (queda como resuelto) y devuelve
- * null: nada de diálogo de reintento por un fichero borrado.
+ * el hueco se vacía y devuelve null: nada de diálogo de reintento
+ * por un fichero borrado.
  * Con recoverImporting (solo recuperación al montar), un pendiente
  * que quedó en "importing" por un cierre a mitad vuelve a
  * "pending" para poder decidir de nuevo. Sin esa opción no se
@@ -407,8 +391,6 @@ export async function loadPendingParkingOkShare(options?: {
     const info = await FileSystem.getInfoAsync(slot.pending.uri);
     if (!info.exists) {
       logShare("import-missing", slot.pending.id, "load");
-      slot.lastResolvedId = slot.pending.id;
-      slot.lastResolvedAt = Date.now();
       slot.pending = null;
       await writeSlot(slot);
       return null;
@@ -442,8 +424,6 @@ export async function claimParkingOkShareImport(
     }
     const info = await FileSystem.getInfoAsync(slot.pending.uri);
     if (!info.exists) {
-      slot.lastResolvedId = slot.pending.id;
-      slot.lastResolvedAt = Date.now();
       slot.pending = null;
       await writeSlot(slot);
       return "missing" as const;
@@ -481,10 +461,10 @@ export async function setParkingOkShareState(
 }
 
 /**
- * Resuelve el hueco (importado o descartado): lo vacía, recuerda
- * el id como último resuelto (TTL 5 min contra re-emisiones) y
- * borra el fichero temporal. Idempotente: resolver un id que ya
- * no es el pendiente no hace nada.
+ * Resuelve el hueco (importado o descartado): lo vacía y borra el
+ * fichero temporal, sin recordar el id. Compartir el mismo CSV
+ * después vuelve a ofrecer diálogo. Idempotente: resolver un id
+ * que ya no es el pendiente no hace nada.
  */
 export async function resolveParkingOkShare(id: string): Promise<void> {
   const removed = await enqueueMutation(async () => {
@@ -492,8 +472,6 @@ export async function resolveParkingOkShare(id: string): Promise<void> {
     if (!slot.pending || slot.pending.id !== id) return null;
     const pending = slot.pending;
     slot.pending = null;
-    slot.lastResolvedId = id;
-    slot.lastResolvedAt = Date.now();
     await writeSlot(slot);
     return pending;
   });

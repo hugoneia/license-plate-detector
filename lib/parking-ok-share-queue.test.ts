@@ -104,7 +104,7 @@ describe("parking-ok-share-queue (un solo hueco)", () => {
     expect(pending?.id).toBe(first.pending!.id);
   });
 
-  it("tras resolver, la re-emisión tardía no reabre diálogo (TTL 5 min)", async () => {
+  it("tras resolver, compartir el mismo CSV vuelve a ofrecer diálogo", async () => {
     mocks.files.set("content://a.csv", CSV);
 
     const first = await offerParkingOkShare({
@@ -115,29 +115,45 @@ describe("parking-ok-share-queue (un solo hueco)", () => {
     expect(await loadPendingParkingOkShare()).toBeNull();
     expect(mocks.files.has(first.pending!.uri)).toBe(false);
 
-    // Mismo contenido, nombre nuevo con timestamp: sigue siendo el
-    // mismo CSV (la huella no lleva nombre) y dentro del TTL se
-    // trata como re-emisión, no como exportación nueva.
+    // Sin ventana de deduplicación tras resolver: el mismo
+    // contenido, aunque sea inmediatamente y con nombre nuevo,
+    // entra de nuevo y ofrece diálogo. Antes la ventana de 5 min
+    // lo suprimía en silencio y parecía que no funcionaba.
     const again = await offerParkingOkShare({
       uri: "content://a.csv",
-      name: "parking-ok-20261212-184500.csv",
+      name: "parking-ok-20261213-233000.csv",
     });
-    expect(again.decision).toBe("dedup-resolved");
-    expect(again.pending).toBeNull();
-    expect(await loadPendingParkingOkShare()).toBeNull();
+    expect(again.decision).toBe("offer");
+    expect(again.pending!.id).toBe(first.pending!.id);
+    expect((await loadPendingParkingOkShare())?.id).toBe(first.pending!.id);
 
-    // Pasado el TTL, compartirlo de nuevo sí entra.
-    const slot = JSON.parse(
-      mocks.storage.get("parking_ok_shared_csv_slot")!
-    ) as { lastResolvedAt: number };
-    slot.lastResolvedAt = Date.now() - 6 * 60_000;
-    mocks.storage.set("parking_ok_shared_csv_slot", JSON.stringify(slot));
-
-    const fresh = await offerParkingOkShare({
+    // La deduplicación que queda es solo dentro del hueco
+    // pendiente: otra copia mientras está pendiente no duplica.
+    const duplicate = await offerParkingOkShare({
       uri: "content://a.csv",
       name: "parking-ok.csv",
     });
-    expect(fresh.decision).toBe("offer");
+    expect(duplicate.decision).toBe("dedup-pending");
+  });
+
+  it("un hueco guardado con la ventana antigua se lee sin resucitarla", async () => {
+    mocks.files.set("content://a.csv", CSV);
+    // Registro de la versión con lastResolvedId/lastResolvedAt:
+    // se ignora y el mismo CSV entra como nuevo.
+    mocks.storage.set(
+      "parking_ok_shared_csv_slot",
+      JSON.stringify({
+        pending: null,
+        lastResolvedId: parkingOkShareContentId(CSV),
+        lastResolvedAt: Date.now(),
+      })
+    );
+
+    const result = await offerParkingOkShare({
+      uri: "content://a.csv",
+      name: "parking-ok.csv",
+    });
+    expect(result.decision).toBe("offer");
   });
 
   it("otro CSV con el hueco ocupado: busy-drop, no se encola segundo", async () => {
@@ -209,12 +225,13 @@ describe("parking-ok-share-queue (un solo hueco)", () => {
     expect(await claimParkingOkShareImport(first.pending!.id)).toBeNull();
     expect(await loadPendingParkingOkShare()).toBeNull();
 
-    // Y una re-emisión inmediata tampoco reabre: quedó resuelto.
+    // Y compartirlo de nuevo sí entra: sin ventana tras resolver,
+    // el hueco muerto no bloquea el CSV.
     const again = await offerParkingOkShare({
       uri: "content://a.csv",
       name: "a.csv",
     });
-    expect(again.decision).toBe("dedup-resolved");
+    expect(again.decision).toBe("offer");
   });
 
   it("recuperación al montar: el pendiente vuelve una sola vez", async () => {

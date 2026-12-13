@@ -308,6 +308,8 @@ function RootNavigatorContent({
     if (!sharedFile?.path) {
       console.error("[LPD][SHARE] Intent sin archivo utilizable");
       resetShareIntent();
+      // Nunca silencio: si no se ofrece diálogo, se dice por qué.
+      addAlert("No se recibió un CSV válido para importar.", "warning");
       return;
     }
 
@@ -322,9 +324,16 @@ function RootNavigatorContent({
           uri: sharedFile.path,
           name: sharedFile.fileName,
         });
-        if (result.decision === "dedup-resolved") {
-          // Re-emisión tardía de un CSV ya importado/descartado.
-          return;
+        if (result.decision === "dedup-pending") {
+          // El mismo CSV ya está en el hueco (diálogo abierto o
+          // importándose): no hay segundo diálogo, pero tampoco
+          // silencio, que parecería que no funciona.
+          addAlert(
+            result.pending.state === "importing"
+              ? "Este CSV ya se está importando."
+              : "Este CSV ya está pendiente de importar.",
+            "warning"
+          );
         }
         if (result.decision === "busy-drop") {
           // Otro CSV en el hueco: el nuevo no se encola (un solo
@@ -392,6 +401,14 @@ function RootNavigatorContent({
       const current = await loadPendingParkingOkShare();
       applyPendingShare(current);
       if (!current) armShareReturn();
+      // Sin importación y sin diálogo nuevo: decirlo con un toast
+      // en vez de cerrar en silencio.
+      addAlert(
+        current
+          ? "Este CSV ya se está importando."
+          : "Este CSV ya no está pendiente de importar.",
+        "warning"
+      );
       return;
     }
     applyPendingShare(claimed);

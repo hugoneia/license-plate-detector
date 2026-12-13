@@ -294,89 +294,127 @@ function applySingletonLifecyclePatch(source) {
 }
 
 
-// Redirección a la tarea propia (2026-12-13). Causa raíz probada con
-// bugreport: en el flujo chooser, el SEND llega sin FLAG_ACTIVITY_NEW_TASK
-// (con NEW_DOCUMENT|MULTIPLE_TASK|FORWARD_RESULT), así que Android crea
-// una segunda MainActivity DENTRO de la tarea de la app emisora pese a
-// launchMode singleTask: singleTask no impide una instancia intrusa en
-// tarea ajena cuando el intent no pide tarea nueva. Procesar en sitio
-// dejaba dos RootLayout vivos en el mismo proceso (mismo estado, dos
-// diálogos), el mapa nunca enfocaba en la intrusa y atrás revelaba la
-// emisora. La versión base que funcionaba reenviaba a la tarea propia;
-// se repone ese reenvío y se añade relanzamiento en frío sin tarea propia.
+// Diseño final de la redirección (2026-12-13, bugreport). El selector
+// de compartir entrega ACTION_SEND dentro de la tarea emisora, sin
+// FLAG_ACTIVITY_NEW_TASK (con NEW_DOCUMENT|MULTIPLE_TASK|
+// FORWARD_RESULT), y Android crea una segunda MainActivity intrusa
+// DENTRO de la tarea de la app emisora pese a launchMode singleTask:
+// singleTask no impide una instancia intrusa en tarea ajena cuando el
+// intent no pide tarea nueva. Procesar en sitio dejaba dos RootLayout
+// vivos en el mismo proceso (mismo estado, diálogo pintado dos veces),
+// el mapa muerto en la intrusa y atrás revelando la emisora.
+//
+// La intrusa nunca procesa ni sobrevive: relanza el mismo intent como
+// lanzamiento normal NEW_TASK|CLEAR_TOP|SINGLE_TOP al componente
+// propio y hace finish(). Un solo camino, en frío y en caliente:
+// - En caliente, NEW_TASK busca la tarea por afinidad/raíz (findTask
+//   de Android casa la raíz y la afinidad de la tarea, no cualquier
+//   instancia en el historial): la tarea de la emisora tiene raíz y
+//   afinidad ajenas, así que no es candidata aunque contenga a la
+//   intrusa; la tarea propia, con MainActivity de raíz, sí. CLEAR_TOP
+//   actúa dentro de esa tarea elegida y SINGLE_TOP/singleTask hacen
+//   que la raíz superviviente reciba onNewIntent sin recrearse.
+// - En frío, sin tarea propia, NEW_TASK crea la tarea propia y la
+//   nueva MainActivity es su raíz: procesa una vez vía singleton.
+// Fuera NEW_DOCUMENT|MULTIPLE_TASK|FORWARD_RESULT|PREVIOUS_IS_TOP,
+// que ataban la instancia a la tarea emisora (FORWARD_RESULT además
+// anularía la reutilización de tarea al propagar el resultTo).
+//
+// No se usa ActivityManager.AppTask.startActivity() hacia la tarea
+// propia: su raíz es la misma MainActivity singleTask y Android lo
+// rechazaba siempre (3/3 en el bugreport); el plan B de procesar en
+// sitio dejaba la intrusa viva como zombi. Tampoco se consulta la
+// lista de tareas: no hace falta decidir, el lanzamiento normal ya
+// resuelve frío y caliente igual.
+//
+// Permiso de lectura del CSV: la copia Intent(intent) conserva
+// data/type/extras (EXTRA_STREAM) y ClipData; se añade
+// FLAG_GRANT_READ_URI_PERMISSION y además grantUriPermission
+// explícito al paquete propio para data y EXTRA_STREAM (el flag solo
+// cubre data y ClipData, no el Uri del extra). El permiso original
+// del selector es por uid/paquete, no por instancia, así que la raíz
+// superviviente ya lo tiene; el grant explícito lo deja asegurado
+// tras el relanzamiento aunque la intrusa muera al instante.
+//
+// Solo si el lanzamiento mismo falla (no hay raíz ni forma de
+// crearla) se procesa en sitio como último recurso, antes que perder
+// el CSV. La raíz (isTaskRoot) procesa normal: sin bucle posible.
 function buildTaskRedirectBlock(indent) {
   const i = indent;
   const i2 = indent + "    ";
   const i3 = indent + "        ";
   const i4 = indent + "            ";
   return [
-    i + "if (activity != null && !activity.isTaskRoot && intent.type != null && (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE || intent.action == Intent.ACTION_VIEW)) {",
-    i2 + "// LPD_TASK_REDIRECT_20261213: actividad intrusa en tarea ajena.",
-    i2 + "// No emitir a JS aquí: reenviar a la tarea propia si existe o",
-    i2 + "// relanzar como raíz de tarea propia en frío, finish() y return.",
-    i2 + "// Solo share con type: un intent sin type (MAIN) no se redirige,",
-    i2 + "// y la raíz (isTaskRoot) procesa normal, sin bucle posible.",
-    i2 + "val existingTask = try {",
-    i3 + "val manager = activity.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager",
-    i3 + "manager?.appTasks?.firstOrNull { task ->",
-    i4 + "task.taskInfo.id != activity.taskId &&",
-    i4 + "    task.taskInfo.baseActivity?.packageName == activity.packageName &&",
-    i4 + "    task.taskInfo.baseActivity?.className == activity.javaClass.name",
+    i + "if (activity != null && !activity.isTaskRoot && (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE || intent.action == Intent.ACTION_VIEW)) {",
+    i2 + "// LPD_INTRUDER_RELAUNCH_20261213: intrusa en tarea ajena.",
+    i2 + "// Sin type también: un SEND sin type no debe quedarse",
+    i2 + "// procesando en sitio; la raíz decide si es válido.",
+    i2 + "val relaunchedIntent = Intent(intent).apply {",
+    i3 + "component = android.content.ComponentName(activity.packageName, activity.javaClass.name)",
+    i3 + "flags = (flags and (Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_FORWARD_RESULT or Intent.FLAG_ACTIVITY_PREVIOUS_IS_TOP).inv()) or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_GRANT_READ_URI_PERMISSION",
+    i2 + "}",
+    i2 + "// Asegurar la lectura del CSV en la raíz tras el",
+    i2 + "// relanzamiento: grant explícito al paquete propio para",
+    i2 + "// data y EXTRA_STREAM (uno o varios). Si el permiso ya",
+    i2 + "// era del uid, esto es inocuo; si falla, se registra y",
+    i2 + "// el lanzamiento sigue igualmente.",
+    i2 + "try {",
+    i3 + "val streamExtraForGrant = try { intent.extras?.get(Intent.EXTRA_STREAM) } catch (error: Exception) { null }",
+    i3 + "val urisToGrant = mutableListOf<android.net.Uri>()",
+    i3 + "intent.data?.let { urisToGrant.add(it) }",
+    i3 + "(streamExtraForGrant as? android.net.Uri)?.let { urisToGrant.add(it) }",
+    i3 + "(streamExtraForGrant as? ArrayList<*>)?.forEach { item -> (item as? android.net.Uri)?.let { urisToGrant.add(it) } }",
+    i3 + "for (uriToGrant in urisToGrant) {",
+    i4 + "try {",
+    i4 + "    activity.grantUriPermission(activity.packageName, uriToGrant, Intent.FLAG_GRANT_READ_URI_PERMISSION)",
+    i4 + "} catch (error: Exception) {",
+    i4 + '    Log.w("LPDShareIntent", "grantUriPermission al paquete propio fallo taskId=" + activity.taskId, error)',
+    i4 + "}",
     i3 + "}",
     i2 + "} catch (error: Exception) {",
-    i3 + 'Log.w("LPDShareIntent", "decision=sin-consulta-tareas origenTaskId=" + activity.taskId + " isTaskRoot=false", error)',
-    i3 + "null",
+    i3 + 'Log.w("LPDShareIntent", "No se pudo asegurar el permiso de lectura del CSV taskId=" + activity.taskId, error)',
     i2 + "}",
-    i2 + "if (existingTask != null) {",
-    i3 + "val forwardedIntent = Intent(intent).apply {",
-    i4 + "component = android.content.ComponentName(activity.packageName, activity.javaClass.name)",
-    i4 + "flags = (flags and (Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK).inv()) or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP",
-    i3 + "}",
-    i3 + "try {",
-    i4 + 'Log.i("LPDShareIntent", "decision=reenviara-tarea-propia origenTaskId=" + activity.taskId + " destinoTaskId=" + existingTask.taskInfo.id + " isTaskRoot=false action=" + intent.action + " type=" + intent.type + " flags=" + intent.flags)',
-    i4 + "// Consumir singleton e intrusa sin emitir: la raíz emitirá",
-    i4 + "// una sola vez al recibir el onNewIntent reenviado.",
-    i4 + "ExpoShareIntentSingleton.intent = null",
-    i4 + "ExpoShareIntentSingleton.isPending = false",
-    i4 + "activity.setIntent(Intent())",
-    i4 + "existingTask.startActivity(activity, forwardedIntent, null)",
-    i4 + "activity.finish()",
-    i4 + "return",
-    i3 + "} catch (error: Exception) {",
-    i4 + 'Log.e("LPDShareIntent", "decision=fallo-reenio-tarea-propia origenTaskId=" + activity.taskId + " destinoTaskId=" + existingTask.taskInfo.id + " isTaskRoot=false", error)',
-    i3 + "}",
-    i2 + "} else {",
-    i3 + "val relaunchedIntent = Intent(intent).apply {",
-    i4 + "component = android.content.ComponentName(activity.packageName, activity.javaClass.name)",
-    i4 + "// Frío sin tarea propia: raíz independiente. Fuera",
-    i4 + "// NEW_DOCUMENT|MULTIPLE_TASK|FORWARD_RESULT|PREVIOUS_IS_TOP",
-    i4 + "// que ataban la instancia a la tarea emisora; se conserva",
-    i4 + "// GRANT_READ_URI_PERMISSION y data/type/extras del CSV.",
-    i4 + "flags = (flags and (Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_FORWARD_RESULT or Intent.FLAG_ACTIVITY_PREVIOUS_IS_TOP).inv()) or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_GRANT_READ_URI_PERMISSION",
-    i3 + "}",
-    i3 + "try {",
-    i4 + 'Log.i("LPDShareIntent", "decision=relanzar-raiz-propia origenTaskId=" + activity.taskId + " destinoTaskId=nueva isTaskRoot=false action=" + intent.action + " type=" + intent.type + " flags=" + intent.flags)',
-    i4 + "// La raíz relanzada re-arma el singleton en su onCreate",
-    i4 + "// y procesa una vez; aquí no se emite nada.",
-    i4 + "ExpoShareIntentSingleton.intent = null",
-    i4 + "ExpoShareIntentSingleton.isPending = false",
-    i4 + "activity.setIntent(Intent())",
-    i4 + "activity.startActivity(relaunchedIntent)",
-    i4 + "activity.finish()",
-    i4 + "return",
-    i3 + "} catch (error: Exception) {",
-    i4 + 'Log.e("LPDShareIntent", "decision=fallo-relanzar-raiz-propia origenTaskId=" + activity.taskId + " isTaskRoot=false", error)',
-    i3 + "}",
+    i2 + "var deliveredToOwnTask = false",
+    i2 + "try {",
+    i3 + 'Log.i("LPDShareIntent", "decision=relanzar-a-tarea-propia origenTaskId=" + activity.taskId + " isTaskRoot=false action=" + intent.action + " type=" + intent.type + " flags=" + intent.flags)',
+    i3 + "// Consumir singleton e intrusa sin emitir: la raíz",
+    i3 + "// emite una sola vez (onNewIntent en caliente,",
+    i3 + "// singleton en frío). La limpieza por identidad de",
+    i3 + "// getShareIntent protege el intent re-armado.",
+    i3 + "ExpoShareIntentSingleton.intent = null",
+    i3 + "ExpoShareIntentSingleton.isPending = false",
+    i3 + "activity.setIntent(Intent())",
+    i3 + "activity.startActivity(relaunchedIntent)",
+    i3 + "deliveredToOwnTask = true",
+    i2 + "} catch (error: Exception) {",
+    i3 + 'Log.e("LPDShareIntent", "decision=fallo-relanzar-a-tarea-propia origenTaskId=" + activity.taskId + " isTaskRoot=false", error)',
     i2 + "}",
-    i2 + "// Solo si reenvío y relanzamiento fallan: procesar en sitio",
-    i2 + "// antes que perder el CSV. No es el camino normal.",
-    i2 + 'Log.w("LPDShareIntent", "decision=procesar-en-sitio-tras-fallo-redireccion taskId=" + activity.taskId + " isTaskRoot=false action=" + intent.action + " type=" + intent.type + " flags=" + intent.flags)',
+    i2 + "if (deliveredToOwnTask) {",
+    i3 + "// Entregado: la intrusa muere siempre, nunca queda",
+    i3 + "// como segunda raíz dentro de la tarea emisora.",
+    i3 + "activity.finish()",
+    i3 + "return",
+    i2 + "}",
+    i2 + "// Último recurso, solo si el lanzamiento falló: no hay",
+    i2 + "// raíz ni forma de crearla, procesar en sitio antes",
+    i2 + "// que perder el CSV. No es un camino normal.",
+    i2 + 'Log.w("LPDShareIntent", "decision=procesar-en-sitio-ultimo-recurso taskId=" + activity.taskId + " isTaskRoot=false action=" + intent.action + " type=" + intent.type + " flags=" + intent.flags)',
     i + "}",
   ].join("\n");
 }
 
 function replaceNonRootBlockWithRedirect(source) {
+  // Bloques no raíz conocidos: el proceso en sitio original, su
+  // variante con fromNewIntent y la redirección con
+  // AppTask.startActivity() de main (rechazada siempre por Android
+  // cuando la raíz destino es la misma MainActivity singleTask).
+  // Todos se sustituyen por el relanzamiento limpio; si ya está el
+  // marcador nuevo, no se toca nada (idempotente).
+  if (source.includes("LPD_INTRUDER_RELAUNCH_20261213")) {
+    return source;
+  }
   const conditions = [
+    "if (activity != null && !activity.isTaskRoot && intent.type != null && (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE || intent.action == Intent.ACTION_VIEW)) {",
     "if (!fromNewIntent && activity != null && !activity.isTaskRoot) {",
     "if (activity != null && !activity.isTaskRoot) {",
   ];
@@ -391,7 +429,7 @@ function replaceNonRootBlockWithRedirect(source) {
     source,
     present[0],
     (indent) => buildTaskRedirectBlock(indent),
-    "redirección a tarea propia"
+    "relanzamiento de la intrusa a la tarea propia"
   );
 }
 
@@ -428,18 +466,16 @@ function applySingletonIdentityPatch(source) {
 
 function validateTaskRedirectPatch(result) {
   const required = [
-    "LPD_TASK_REDIRECT_20261213",
+    "LPD_INTRUDER_RELAUNCH_20261213",
     "LPD_SINGLETON_IDENTITY_CLEAR",
-    "val existingTask = try {",
-    "task.taskInfo.baseActivity?.className == activity.javaClass.name",
-    "val forwardedIntent = Intent(intent).apply {",
-    "existingTask.startActivity(activity, forwardedIntent, null)",
     "val relaunchedIntent = Intent(intent).apply {",
+    "activity.grantUriPermission(activity.packageName, uriToGrant, Intent.FLAG_GRANT_READ_URI_PERMISSION)",
     "activity.startActivity(relaunchedIntent)",
     "Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_GRANT_READ_URI_PERMISSION",
-    "decision=reenviara-tarea-propia",
-    "decision=relanzar-raiz-propia",
-    "decision=procesar-en-sitio-tras-fallo-redireccion",
+    "Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_FORWARD_RESULT or Intent.FLAG_ACTIVITY_PREVIOUS_IS_TOP",
+    "decision=relanzar-a-tarea-propia",
+    "decision=fallo-relanzar-a-tarea-propia",
+    "decision=procesar-en-sitio-ultimo-recurso",
     "procesar-en-raiz",
     "if (ExpoShareIntentSingleton.intent === handledSingletonIntent)",
   ];
@@ -448,10 +484,20 @@ function validateTaskRedirectPatch(result) {
       throw new Error("Parche de redirección incompleto: falta " + token);
     }
   }
+  // Sin ramas muertas: ni AppTask.startActivity() (rechazado siempre
+  // hacia la raíz singleTask), ni consulta de tareas para decidir,
+  // ni plan B que deje la intrusa viva tras entregar el intent.
   const forbidden = [
+    "LPD_TASK_REDIRECT_20261213",
     "LPD_NON_ROOT_PROCESS_IN_PLACE",
     "LPD_PROCESS_IN_PLACE_NO_FORWARD",
     "LPD_HOT_TASK_FORWARD_TO_EXISTING_TASK",
+    "existingTask",
+    "forwardedIntent",
+    "appTasks",
+    "decision=reenviara-tarea-propia",
+    "decision=relanzar-raiz-propia",
+    "decision=procesar-en-sitio-tras-fallo-redireccion",
     "se procesa el intent en sitio sin reenviar",
     "se procesa en sitio\"",
     ' + " stream=" + streamExtra',
@@ -462,7 +508,7 @@ function validateTaskRedirectPatch(result) {
     }
   }
   if (countText(result, "activity.finish()") < 2) {
-    throw new Error("Parche de redirección incompleto: finish() de la intrusa en reenvío y relanzamiento.");
+    throw new Error("Parche de redirección incompleto: finish() de la intrusa tras entregar y en moveTaskToBack.");
   }
   return true;
 }
@@ -480,13 +526,16 @@ const FORENSIC_MARKER = "LPD_INTENT_FORENSIC_20261212";
 // no hacía falta reenviar, pero el bugreport de 2026-12-13 probó que
 // el chooser crea una segunda MainActivity dentro de la tarea emisora
 // (SEND sin NEW_TASK), con dos RootLayout y diálogo duplicado. La
-// redirección a la tarea propia (buildTaskRedirectBlock) es la causa
-// raíz corregida; el onNewIntent en la raíz es la única emisión.
+// relanzamiento limpio a la tarea propia (buildTaskRedirectBlock:
+// NEW_TASK|CLEAR_TOP|SINGLE_TOP y finish() de la intrusa, sin
+// AppTask.startActivity(), que Android rechazaba siempre hacia la
+// raíz singleTask) es la causa raíz corregida; la raíz superviviente
+// es la única que emite.
 function validateForensicPatch(result) {
   const required = [
     FORENSIC_MARKER,
     "LPD_MODULE_LAST_WINS",
-    "LPD_TASK_REDIRECT_20261213",
+    "LPD_INTRUDER_RELAUNCH_20261213",
     "LPD_SINGLETON_IDENTITY_CLEAR",
     "LPD_CLEAR_CONSUMES_INTENT",
     "LPD_MOVE_TASK_TO_BACK",
@@ -535,14 +584,18 @@ function applyForensicPatch(source) {
   let result = source;
 
   if (result.includes(FORENSIC_MARKER)) {
-    // Migración desde el proceso en sitio: sustituir el bloque no
-    // raíz por la redirección, quitar la URI del log de origen y
-    // aplicar la limpieza del singleton por identidad.
-    if (!result.includes("LPD_TASK_REDIRECT_20261213")) {
-      result = replaceNonRootBlockWithRedirect(result);
-    }
+    // Migración desde el proceso en sitio o desde la redirección
+    // con AppTask.startActivity(): sustituir el bloque no raíz por
+    // el relanzamiento limpio, quitar la URI del log de origen y
+    // aplicar la limpieza del singleton por identidad. Si ya está
+    // el relanzamiento limpio, replaceNonRootBlockWithRedirect no
+    // toca nada (idempotente).
+    result = replaceNonRootBlockWithRedirect(result);
+    // Solo la declaración antigua del log de origen, anclada a su
+    // indentación exacta: la del grant de lectura del bloque de
+    // relanzamiento va más indentada y no debe tocarse.
     result = result.replace(
-      "            val streamExtra = try { intent.extras?.get(Intent.EXTRA_STREAM) } catch (error: Exception) { null }\n",
+      /^ {12}val streamExtra = try \{ intent\.extras\?\.get\(Intent\.EXTRA_STREAM\) \} catch \(error: Exception\) \{ null \}\n/m,
       ""
     );
     result = result.replace(' + " stream=" + streamExtra', "");
@@ -625,9 +678,10 @@ function applyForensicPatch(source) {
     });
   }
 
-  // 3. Actividad no raíz = intrusa en tarea ajena: redirigir a la
-  // tarea propia (reenvío en caliente, relanzamiento en frío) y
-  // return sin emitir en la intrusa. Ver buildTaskRedirectBlock.
+  // 3. Actividad no raíz = intrusa en tarea ajena: relanzar a la
+  // tarea propia (NEW_TASK|CLEAR_TOP|SINGLE_TOP, frío y caliente
+  // por el mismo camino), finish() y return sin emitir en la
+  // intrusa. Ver buildTaskRedirectBlock.
   result = replaceNonRootBlockWithRedirect(result);
 
   // 4. Log discriminante en cada emisión: origen, tarea, raíz,
