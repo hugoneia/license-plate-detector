@@ -12,12 +12,14 @@ const { AndroidConfig, withAndroidManifest } = require("@expo/config-plugins");
  * interfaz de OCR en vez de volver a ella limpiamente.
  *
  * Ojo: singleTask solo no basta en el flujo del selector, que
- * entrega el ACTION_SEND dentro de la tarea emisora sin NEW_TASK y
- * crea una MainActivity intrusa en tarea ajena. La defensa es la
- * puerta de with-safe-share-intent en MainActivity.onCreate, antes
- * de super.onCreate: la intrusa relanza a la tarea propia
- * (NEW_TASK|CLEAR_TOP|SINGLE_TOP, donde singleTask hace que la raíz
- * superviviente reciba onNewIntent) y se cierra sin montar JS.
+ * entrega el ACTION_SEND dentro de la tarea emisora sin NEW_TASK:
+ * con el filtro SEND en MainActivity creaba una MainActivity
+ * intrusa en tarea ajena. La defensa es la actividad trampolín
+ * sin React de with-safe-share-intent, que recibe el SEND y lo
+ * reenvía a MainActivity con NEW_TASK|CLEAR_TOP|SINGLE_TOP, donde
+ * singleTask hace que la raíz superviviente reciba onNewIntent
+ * (en frío, NEW_TASK crea la tarea propia con MainActivity de
+ * raíz). MainActivity ya no declara filtro SEND.
  */
 module.exports = function withMainActivitySingleTask(config) {
   return withAndroidManifest(config, (config) => {

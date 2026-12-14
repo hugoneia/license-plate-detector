@@ -93,9 +93,15 @@ const config: ExpoConfig = {
     // SQLite (Fase 2): capa de datos principal tras la migración
     // desde AsyncStorage. Sin opciones FTS/SQLCipher.
     "expo-sqlite",
-    "./plugins/with-safe-share-intent",
+    // Share-intent seguro: el filtro SEND CSV vive en una
+    // actividad trampolín sin React (ShareTrampolineActivity) que
+    // reenvía a MainActivity ya en su tarea; MainActivity no
+    // declara SEND, así que el selector nunca crea una segunda
+    // MainActivity dentro de la tarea emisora. Los tipos MIME van
+    // aquí y el plugin los pone en la trampolín (ver
+    // plugins/with-safe-share-intent.js).
     [
-      "expo-share-intent",
+      "./plugins/with-safe-share-intent",
       {
         androidIntentFilters: [
           "text/csv",
@@ -103,6 +109,15 @@ const config: ExpoConfig = {
           "application/vnd.ms-excel",
           "text/comma-separated-values",
         ],
+      },
+    ],
+    [
+      "expo-share-intent",
+      {
+        // disableAndroid: expo-share-intent no pone filtros ni
+        // atributos en MainActivity (eso lo hace la trampolín);
+        // el módulo nativo sigue entrando por autolinking.
+        disableAndroid: true,
         disableIOS: true,
       },
     ],
