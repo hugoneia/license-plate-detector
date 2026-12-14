@@ -103,3 +103,59 @@ export function formatLocalDateTimeInput(date: Date): string {
     `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
   );
 }
+
+/**
+ * ¿La fecha/hora guardada desde el editor es la que ya tenía el
+ * registro? El editor trabaja en hora local con precisión de
+ * segundos ("YYYY-MM-DD HH:mm:ss"), así que la comparación es a esa
+ * precisión y en la misma zona horaria en la que se editó: guardar
+ * sin tocar nada no es un cambio aunque el timestamp guardado lleve
+ * milisegundos (antes se reescribía truncado y salía el toast verde
+ * de "actualizada"). Si no hay cambio el llamante no reescribe, y el
+ * instante exacto original se conserva.
+ */
+export function isUnchangedEditedTimestamp(
+  currentTimestamp: number,
+  newTimestamp: number
+): boolean {
+  return (
+    formatLocalDateTimeInput(new Date(currentTimestamp)) ===
+    formatLocalDateTimeInput(new Date(newTimestamp))
+  );
+}
+
+/**
+ * ¿Las coordenadas guardadas desde el editor GPS son las que ya
+ * tenía el registro? El editor precarga el texto redondeado a 6
+ * decimales (formatCoords), así que sin cambios es tanto pegar el
+ * valor exacto guardado como guardar ese texto precargado tal cual,
+ * con comas decimales españolas o ceros de más: la comparación es
+ * numérica, no de texto. Unas coordenadas pegadas que difieran solo
+ * más allá del sexto decimal sí cuentan como cambio, porque no son
+ * ni el valor guardado ni el texto que el editor mostró. Dejar sin
+ * GPS un registro que ya no tenía GPS también es sin cambios. Si no
+ * hay cambio el llamante no reescribe, y la precisión completa
+ * guardada no se pierde por el redondeo del editor.
+ */
+export function isUnchangedEditedCoordinates(
+  current: { latitude: number; longitude: number } | null | undefined,
+  latitude: number | null,
+  longitude: number | null
+): boolean {
+  if (latitude === null || longitude === null) {
+    return !current;
+  }
+
+  if (!current) {
+    return false;
+  }
+
+  if (latitude === current.latitude && longitude === current.longitude) {
+    return true;
+  }
+
+  return (
+    latitude === Number(current.latitude.toFixed(6)) &&
+    longitude === Number(current.longitude.toFixed(6))
+  );
+}

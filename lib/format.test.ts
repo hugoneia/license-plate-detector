@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { parseCoordinateInput, formatLocalDateTimeInput } from "./format";
+import {
+  parseCoordinateInput,
+  formatLocalDateTimeInput,
+  isUnchangedEditedTimestamp,
+  isUnchangedEditedCoordinates,
+} from "./format";
 
 describe("parseCoordinateInput", () => {
   it("acepta el formato de Google Maps y comas decimales españolas", () => {
@@ -59,5 +64,103 @@ describe("formatLocalDateTimeInput", () => {
     expect(formatLocalDateTimeInput(date)).toBe("2026-12-12 00:30:05");
     const endOfDay = new Date(2026, 0, 2, 23, 59, 59);
     expect(formatLocalDateTimeInput(endOfDay)).toBe("2026-01-02 23:59:59");
+  });
+});
+
+describe("isUnchangedEditedTimestamp", () => {
+  it("guardar sin tocar nada no es un cambio, aunque haya milisegundos", () => {
+    const current = new Date(2026, 11, 14, 19, 30, 5, 900).getTime();
+    // Lo que produce el editor al guardar el texto precargado.
+    const savedUntouched = new Date(2026, 11, 14, 19, 30, 5, 0).getTime();
+    expect(isUnchangedEditedTimestamp(current, savedUntouched)).toBe(true);
+    expect(isUnchangedEditedTimestamp(current, current)).toBe(true);
+  });
+
+  it("cambiar el segundo, la hora o el día sí es un cambio", () => {
+    const current = new Date(2026, 11, 14, 19, 30, 5, 900).getTime();
+    expect(
+      isUnchangedEditedTimestamp(
+        current,
+        new Date(2026, 11, 14, 19, 30, 6, 0).getTime()
+      )
+    ).toBe(false);
+    expect(
+      isUnchangedEditedTimestamp(
+        current,
+        new Date(2026, 11, 14, 20, 30, 5, 0).getTime()
+      )
+    ).toBe(false);
+    expect(
+      isUnchangedEditedTimestamp(
+        current,
+        new Date(2026, 11, 15, 19, 30, 5, 0).getTime()
+      )
+    ).toBe(false);
+  });
+});
+
+describe("isUnchangedEditedCoordinates", () => {
+  const current = { latitude: 40.340719123, longitude: -3.666870456 };
+
+  it("guardar el texto precargado a 6 decimales no es un cambio", () => {
+    const parsed = parseCoordinateInput("40.340719,-3.666870");
+    expect(parsed).not.toBeNull();
+    expect(
+      isUnchangedEditedCoordinates(
+        current,
+        parsed!.latitude,
+        parsed!.longitude
+      )
+    ).toBe(true);
+    // Con comas decimales españolas o ceros de más, lo mismo.
+    const spanish = parseCoordinateInput("40,3407190,-3,6668700");
+    expect(
+      isUnchangedEditedCoordinates(
+        current,
+        spanish!.latitude,
+        spanish!.longitude
+      )
+    ).toBe(true);
+  });
+
+  it("pegar el valor exacto guardado no es un cambio", () => {
+    expect(
+      isUnchangedEditedCoordinates(current, 40.340719123, -3.666870456)
+    ).toBe(true);
+  });
+
+  it("unas coordenadas distintas sí son un cambio", () => {
+    expect(
+      isUnchangedEditedCoordinates(current, 40.34072, -3.66687)
+    ).toBe(false);
+    expect(
+      isUnchangedEditedCoordinates(current, 40.340719, -3.666871)
+    ).toBe(false);
+    // Difieren solo más allá del sexto decimal y no son el valor
+    // guardado ni el texto precargado: se guardan como cambio.
+    expect(
+      isUnchangedEditedCoordinates(current, 40.340719999, -3.666870456)
+    ).toBe(false);
+  });
+
+  it("sin GPS a coordenadas y coordenadas a sin GPS son cambio", () => {
+    expect(isUnchangedEditedCoordinates(null, 40.340719, -3.66687)).toBe(
+      false
+    );
+    expect(
+      isUnchangedEditedCoordinates(current, null, null)
+    ).toBe(false);
+    expect(isUnchangedEditedCoordinates(null, null, null)).toBe(true);
+    expect(isUnchangedEditedCoordinates(undefined, null, null)).toBe(true);
+  });
+
+  it("latitud y longitud 0 sin cambios", () => {
+    expect(
+      isUnchangedEditedCoordinates(
+        { latitude: 0, longitude: 0 },
+        0,
+        0
+      )
+    ).toBe(true);
   });
 });

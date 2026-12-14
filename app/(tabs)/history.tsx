@@ -38,7 +38,12 @@ import {
   getParkingType,
 } from "@/constants/parking-types";
 import { groupLicensePlates } from "@/lib/grouping";
-import { formatCoords, formatLocalDateTimeInput } from "@/lib/format";
+import {
+  formatCoords,
+  formatLocalDateTimeInput,
+  isUnchangedEditedCoordinates,
+  isUnchangedEditedTimestamp,
+} from "@/lib/format";
 import { serializePlateCsv } from "@/lib/csv-serializers";
 import {
   encryptPlate,
@@ -339,6 +344,10 @@ export default function HistoryScreen() {
 
   const [dateEditorVisible, setDateEditorVisible] = useState(false);
   const [dateEditingId, setDateEditingId] = useState<string | null>(null);
+  // Timestamp que tenía el registro al abrir el editor: guardar el
+  // mismo valor no es un cambio y no debe salir el toast verde.
+  const [dateEditingOriginalTimestamp, setDateEditingOriginalTimestamp] =
+    useState<number | null>(null);
   const [dateEditingValue, setDateEditingValue] = useState("");
   const [dateEditingPlaceholder, setDateEditingPlaceholder] = useState("");
   const [dateEditingError, setDateEditingError] = useState(false);
@@ -762,6 +771,16 @@ export default function HistoryScreen() {
   ): Promise<boolean> {
     if (!gpsEditingId) return false;
 
+    // Mismo valor que ya tenía: no se reescribe (se conserva la
+    // precisión completa guardada, sin el redondeo a 6 decimales
+    // del editor) y se avisa sin el toast verde de éxito.
+    if (
+      isUnchangedEditedCoordinates(gpsEditingLocation, latitude, longitude)
+    ) {
+      addAlert("No se ha cambiado el valor", "info");
+      return true;
+    }
+
     try {
       const location =
         latitude === null || longitude === null
@@ -800,6 +819,7 @@ export default function HistoryScreen() {
     // fecha UTC con la hora local desplazaba el día cerca de
     // medianoche.
     setDateEditingId(entryId);
+    setDateEditingOriginalTimestamp(currentTimestamp);
     setDateEditingValue(formatLocalDateTimeInput(new Date(currentTimestamp)));
     setDateEditingPlaceholder(formatLocalDateTimeInput(new Date()));
     setDateEditorVisible(true);
@@ -871,9 +891,22 @@ export default function HistoryScreen() {
       return;
     }
 
-    try {
-      const newTimestamp = dateObj.getTime();
+    const newTimestamp = dateObj.getTime();
 
+    // Misma fecha y hora que ya tenía (a la precisión de segundos
+    // del editor): no se reescribe, así el instante exacto con sus
+    // milisegundos se conserva, y se avisa sin el toast verde.
+    if (
+      dateEditingOriginalTimestamp !== null &&
+      isUnchangedEditedTimestamp(dateEditingOriginalTimestamp, newTimestamp)
+    ) {
+      setDateEditingError(false);
+      addAlert("No se ha cambiado el valor", "info");
+      setDateEditorVisible(false);
+      return;
+    }
+
+    try {
       if (isParkingOkCommand) {
         await updateParkingOkEntry(dateEditingId, {
           timestamp: newTimestamp,
@@ -1192,6 +1225,23 @@ export default function HistoryScreen() {
       return;
     }
 
+    // Mismo tipo que ya tenía: no se reescribe ni se marca como
+    // editado; se avisa de que no se ha cambiado el valor. Este
+    // editor no tenía toast de éxito y sigue sin tenerlo cuando el
+    // tipo cambia de verdad.
+    const originalEntry = plates.find(
+      (entry) => entry.id === parkingEditingId
+    );
+
+    if (
+      originalEntry &&
+      (originalEntry.parkingLocation || null) === editingParkingLocation
+    ) {
+      addAlert("No se ha cambiado el valor", "info");
+      closeParkingEditor();
+      return;
+    }
+
     const updated = await updateParkingLocation(
       parkingEditingId,
       editingParkingLocation
@@ -1227,6 +1277,19 @@ export default function HistoryScreen() {
 
         if (!originalEntry) {
           throw new Error("No se encontró el registro Parking OK.");
+        }
+
+        // Misma matrícula que ya tenía: no se reescribe ni se toca
+        // el vínculo de domicilio, y se avisa sin el toast verde.
+        if (
+          normalizePlateCompact(originalEntry.licensePlate) ===
+          normalizePlateCompact(newPlate)
+        ) {
+          setEditingPlateId(null);
+          setEditingText("");
+          setEditingParkingLocation(null);
+          addAlert("No se ha cambiado el valor", "info");
+          return;
         }
 
         const currentHomes = await loadHomeLocations();
@@ -1357,6 +1420,29 @@ export default function HistoryScreen() {
         addAlert("Agregado PARKING OK", "success");
         return;
       } else {
+        // Misma matrícula y mismo tipo de estacionamiento que ya
+        // tenía: no se reescribe y se avisa sin el toast verde. Si
+        // cambia cualquiera de los dos, guardado como hasta ahora.
+        // (Elegir Parking OK no entra aquí: promociona el registro
+        // al almacén Parking OK, que sí es un cambio real.)
+        const originalEntry = plates.find(
+          (entry) => entry.id === editingPlateId
+        );
+
+        if (
+          originalEntry &&
+          normalizePlateCompact(originalEntry.licensePlate) ===
+            normalizePlateCompact(newPlate) &&
+          (originalEntry.parkingLocation || null) ===
+            editingParkingLocation
+        ) {
+          setEditingPlateId(null);
+          setEditingText("");
+          setEditingParkingLocation(null);
+          addAlert("No se ha cambiado el valor", "info");
+          return;
+        }
+
         await updatePlate(editingPlateId, {
           licensePlate: newPlate,
           parkingLocation: editingParkingLocation,

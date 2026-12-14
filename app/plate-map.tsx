@@ -31,7 +31,10 @@ import { useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useColors } from "@/hooks/use-colors";
-import { formatCoords } from "@/lib/format";
+import {
+  formatCoords,
+  isUnchangedEditedCoordinates,
+} from "@/lib/format";
 import { loadExclusionZonesConfig } from "@/lib/exclusion-zone-storage";
 import {
   loadHistoryDateFilterRaw,
@@ -1990,6 +1993,20 @@ export default function PlateMapScreen() {
   ): Promise<boolean> {
     if (!parkingOkGpsEditingId || !specialOptionsEnabled) {
       return false;
+    }
+
+    // Mismo valor que ya tenía, igual que en el detalle de
+    // HISTORIAL: no se reescribe (ni se renueva el timestamp de la
+    // ubicación) y se avisa sin el toast verde de éxito.
+    if (
+      isUnchangedEditedCoordinates(
+        parkingOkGpsEditingLocation,
+        latitude,
+        longitude
+      )
+    ) {
+      addAlert("No se ha cambiado el valor", "info");
+      return true;
     }
 
     try {
