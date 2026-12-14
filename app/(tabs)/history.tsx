@@ -55,7 +55,7 @@ import { shareCsvFile } from "@/lib/share-csv";
 import { ExportProgressOverlay } from "@/components/export-progress-overlay";
 import { scheduleClipboardClear } from "@/lib/clipboard-expiry";
 import {
-  autocompletePlateWithLeadingZeros,
+  createPlateLeadingZerosAutocomplete,
   normalizePlateCompact,
 } from "@/lib/license-plate";
 import {
@@ -139,6 +139,12 @@ export default function HistoryScreen() {
 
   const [searchQuery, setSearchQuery] = useState(
     () => getHistorySearchQuery()
+  );
+  // Autocompletado con ceros con estado: si la búsqueda empezó
+  // por consonantes ("MMM"), no completa aunque luego se inserte
+  // un número delante. Se siembra con la búsqueda restaurada.
+  const [searchAutocomplete] = useState(() =>
+    createPlateLeadingZerosAutocomplete(getHistorySearchQuery())
   );
   const isCommandMode = searchQuery.startsWith("/");
   const historyCommand = getHistoryCommand(searchQuery);
@@ -266,11 +272,10 @@ export default function HistoryScreen() {
   const exportAbortRef = useRef<AbortController | null>(null);
 
   const updateSearchQuery = useCallback((value: string) => {
-    const normalized = autocompletePlateWithLeadingZeros(
-      value.toUpperCase()
-    );
+    const normalized = searchAutocomplete.apply(value.toUpperCase());
 
     if (normalized.trim() === "/HELP!") {
+      searchAutocomplete.reset();
       setSearchQuery("");
       setHistorySearchQuery("");
       setIsSelectionMode(false);
@@ -302,7 +307,7 @@ export default function HistoryScreen() {
       setIsSelectionMode(false);
       setSelectedForDeletion(new Set());
     }
-  }, [showDialog]);
+  }, [showDialog, searchAutocomplete]);
 
   const [editingPlateId, setEditingPlateId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");

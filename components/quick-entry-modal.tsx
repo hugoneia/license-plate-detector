@@ -13,7 +13,7 @@ import {
 import { useColors } from "@/hooks/use-colors";
 import {
   SPANISH_PLATE_REGEX,
-  autocompletePlateWithLeadingZeros,
+  createPlateLeadingZerosAutocomplete,
 } from "@/lib/license-plate";
 import {
   PARKING_TYPE_LIST,
@@ -44,6 +44,12 @@ export function QuickEntryModal({
   const colors = useColors();
 
   const [licensePlate, setLicensePlate] = useState("");
+  // Autocompletado con ceros con estado: si se empieza por
+  // consonantes, no completa aunque luego se inserte un número
+  // delante. Se reinicia al abrir y al cerrar el modal.
+  const [plateAutocomplete] = useState(() =>
+    createPlateLeadingZerosAutocomplete()
+  );
   const [parkingLocation, setParkingLocation] =
     useState<ParkingTypeId | null>(null);
   const [plateExists, setPlateExists] = useState(false);
@@ -73,6 +79,7 @@ export function QuickEntryModal({
 
   React.useEffect(() => {
     if (visible) {
+      plateAutocomplete.reset(initialPlate);
       if (initialPlate) {
         setLicensePlate(initialPlate);
         setPlateExists(checkPlateExists(initialPlate));
@@ -84,20 +91,19 @@ export function QuickEntryModal({
 
       return () => clearTimeout(timer);
     }
-  }, [visible, initialPlate, existingPlates]);
+  }, [visible, initialPlate, existingPlates, plateAutocomplete]);
 
   React.useEffect(() => {
     if (!visible) {
+      plateAutocomplete.reset();
       setLicensePlate("");
       setParkingLocation(null);
       setPlateExists(false);
     }
-  }, [visible]);
+  }, [visible, plateAutocomplete]);
 
   const handlePlateChange = (text: string) => {
-    const upperText = autocompletePlateWithLeadingZeros(
-      text.toUpperCase()
-    );
+    const upperText = plateAutocomplete.apply(text.toUpperCase());
 
     setLicensePlate(upperText);
 
@@ -127,6 +133,7 @@ export function QuickEntryModal({
         parkingLocation
       );
 
+      plateAutocomplete.reset();
       setLicensePlate("");
       setParkingLocation(null);
     } catch (error) {
@@ -135,6 +142,7 @@ export function QuickEntryModal({
   };
 
   const handleClose = () => {
+    plateAutocomplete.reset();
     setLicensePlate("");
     setParkingLocation(null);
     onClose();
