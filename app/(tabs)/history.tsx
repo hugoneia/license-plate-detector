@@ -64,7 +64,9 @@ import {
   filterParkingOkEntriesByHistoryCommand,
   getHistoryCommand,
   getHistorySearchQuery,
+  homeParkingOkPlates,
   normalizeHistoryPlate,
+  parkingOkIndicator,
   setHistorySearchQuery,
 } from "@/lib/history-command-filter";
 import { useAlertActions } from "@/hooks/use-alerts";
@@ -168,6 +170,13 @@ export default function HistoryScreen() {
     () => getCachedParkingOkEntries() ?? []
   );
   const [homeLocations, setHomeLocations] = useState<HomeLocation[]>([]);
+  // Matrículas con domicilio (HOME) por identidad id+matrícula,
+  // mismo criterio que /HOME!: decide si el indicador verde del
+  // listado es ⦿ (con domicilio) o ⦾ (solo Parking OK).
+  const homeParkingOkPlateSet = useMemo(
+    () => homeParkingOkPlates(parkingOkEntries, homeLocations),
+    [parkingOkEntries, homeLocations]
+  );
   const [specialOptionsEnabled, setSpecialOptionsEnabled] = useState(false);
   const parkingOkLoadVersionRef = useRef(0);
   // Marca durable del último cambio de Parking OK que este Historial
@@ -2750,11 +2759,18 @@ export default function HistoryScreen() {
                     maxDetections
                   );
 
-                const hasParkingOk = parkingOkPlates.has(
-                  item.licensePlate
-                    .trim()
-                    .toUpperCase()
-                    .replace(/\s+/g, "")
+                const normalizedItemPlate = item.licensePlate
+                  .trim()
+                  .toUpperCase()
+                  .replace(/\s+/g, "");
+
+                const hasParkingOk =
+                  parkingOkPlates.has(normalizedItemPlate);
+
+                // ⦾ solo Parking OK; ⦿ solo con domicilio (HOME).
+                const parkingOkMark = parkingOkIndicator(
+                  hasParkingOk,
+                  homeParkingOkPlateSet.has(normalizedItemPlate)
                 );
 
                 const parkingOkColor =
@@ -2867,14 +2883,15 @@ export default function HistoryScreen() {
                               : "detecciones"} •{" "}
                             {dateStr}{" "}
                             {timeStr}
-                            {hasParkingOk && (
+                            {parkingOkMark && (
                               <Text
                                 style={{
                                   color: parkingOkColor,
                                   fontWeight: "700",
                                 }}
                               >
-                                {" "}⦿
+                                {" "}
+                                {parkingOkMark}
                               </Text>
                             )}
                           </Text>

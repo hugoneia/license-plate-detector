@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   filterParkingOkEntriesByHistoryCommand,
+  homeParkingOkPlates,
+  parkingOkIndicator,
   type HistoryHomeLink,
 } from "./history-command-filter";
 
@@ -65,5 +67,28 @@ describe("filterParkingOkEntriesByHistoryCommand", () => {
     expect(
       filterParkingOkEntriesByHistoryCommand(entries, null, homes)
     ).toEqual([]);
+  });
+});
+
+describe("indicador Parking OK / domicilio en HISTORIAL", () => {
+  it("Parking OK sin domicilio: ⦾; con domicilio: ⦿; sin Parking OK: nada", () => {
+    expect(parkingOkIndicator(true, false)).toBe("⦾");
+    expect(parkingOkIndicator(true, true)).toBe("⦿");
+    expect(parkingOkIndicator(false, false)).toBeNull();
+    expect(parkingOkIndicator(false, true)).toBeNull();
+  });
+  it("matrículas con domicilio por identidad id+matrícula", () => {
+    expect(homeParkingOkPlates(entries, homes)).toEqual(
+      new Set(["5678XYZ"])
+    );
+    // Vínculo huérfano o con matrícula distinta: no es domicilio.
+    expect(
+      homeParkingOkPlates(entries, [
+        { parkingOkEntryId: "z", licensePlate: "5678XYZ" },
+        { parkingOkEntryId: "b", licensePlate: "0000BCD" },
+      ])
+    ).toEqual(new Set());
+    expect(homeParkingOkPlates(entries, [])).toEqual(new Set());
+    expect(homeParkingOkPlates([], homes)).toEqual(new Set());
   });
 });

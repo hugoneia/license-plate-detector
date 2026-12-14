@@ -182,6 +182,25 @@ export function filterEntriesByHistoryCommand(
   }
 }
 
+// Domicilio por identidad: doble condición (id del registro
+// Parking OK y matrícula normalizada), la misma que usa /HOME!.
+// Índice id -> matrículas normalizadas para decidir en O(P+H) en
+// vez de O(P×H) con dos normalizaciones por par.
+function homeEntryChecker<T extends { id: string; licensePlate: string }>(
+  homeLocations: HistoryHomeLink[]
+): (entry: T) => boolean {
+  const homePlatesByEntryId = new Map<string, Set<string>>();
+  for (const home of homeLocations) {
+    const plates = homePlatesByEntryId.get(home.parkingOkEntryId) ?? new Set<string>();
+    plates.add(normalizeHistoryPlate(home.licensePlate));
+    homePlatesByEntryId.set(home.parkingOkEntryId, plates);
+  }
+  return (entry) =>
+    homePlatesByEntryId
+      .get(entry.id)
+      ?.has(normalizeHistoryPlate(entry.licensePlate)) ?? false;
+}
+
 export function filterParkingOkEntriesByHistoryCommand<
   T extends { id: string; licensePlate: string }
 >(
@@ -193,23 +212,40 @@ export function filterParkingOkEntriesByHistoryCommand<
     return [];
   }
 
-  // Índice id -> matrículas normalizadas: misma doble condición
-  // (id y matrícula) que el some() anterior, en O(P+H) en vez de
-  // O(P×H) con dos normalizaciones por par.
-  const homePlatesByEntryId = new Map<string, Set<string>>();
-  for (const home of homeLocations) {
-    const plates = homePlatesByEntryId.get(home.parkingOkEntryId) ?? new Set<string>();
-    plates.add(normalizeHistoryPlate(home.licensePlate));
-    homePlatesByEntryId.set(home.parkingOkEntryId, plates);
-  }
-  const isHomeEntry = (entry: T) =>
-    homePlatesByEntryId
-      .get(entry.id)
-      ?.has(normalizeHistoryPlate(entry.licensePlate)) ?? false;
+  const isHomeEntry = homeEntryChecker<T>(homeLocations);
 
   if (command === "OK") {
     return entries.filter((entry) => !isHomeEntry(entry));
   }
 
   return entries.filter(isHomeEntry);
+}
+
+/**
+ * Matrículas normalizadas con domicilio (HOME) asignado, con el
+ * mismo criterio de identidad que /HOME!: un vínculo huérfano o
+ * con la matrícula cambiada no cuenta como domicilio.
+ */
+export function homeParkingOkPlates<
+  T extends { id: string; licensePlate: string }
+>(parkingOkEntries: T[], homeLocations: HistoryHomeLink[]): Set<string> {
+  const isHomeEntry = homeEntryChecker<T>(homeLocations);
+  return new Set(
+    parkingOkEntries
+      .filter(isHomeEntry)
+      .map((entry) => normalizeHistoryPlate(entry.licensePlate))
+  );
+}
+
+/**
+ * Indicador verde del listado de HISTORIAL: ⦾ si la matrícula
+ * tiene Parking OK sin domicilio, ⦿ solo si además hay domicilio
+ * (HOME) asignado, y ningún indicador sin Parking OK.
+ */
+export function parkingOkIndicator(
+  hasParkingOk: boolean,
+  hasHome: boolean
+): "⦿" | "⦾" | null {
+  if (!hasParkingOk) return null;
+  return hasHome ? "⦿" : "⦾";
 }
