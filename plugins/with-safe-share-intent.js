@@ -337,7 +337,15 @@ function applySingletonLifecyclePatch(source) {
 //   onNewIntent sin recrearse: un único forward, un diálogo, y el
 //   mapa sigue vivo porque nunca hubo segunda raíz React.
 // Fuera NEW_DOCUMENT|MULTIPLE_TASK|FORWARD_RESULT|PREVIOUS_IS_TOP,
-// que ataban la entrega a la tarea emisora.
+// que ataban la entrega a la tarea emisora. Fuera también
+// EXCLUDE_FROM_RECENTS|NO_HISTORY: Android añade
+// FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS al intent entregado a la
+// trampolín por su excludeFromRecents de manifiesto, y copiar ese
+// intent sin quitarlo envenenaba la tarea de MainActivity creada
+// por el reenvío en frío: quedaba excluida de Recientes y al
+// volver atrás (moveTaskToBack) la app desaparecía en vez de
+// quedar abierta con su estado. La trampolín sigue excluida y
+// sin historial por manifiesto; MainActivity no hereda eso.
 //
 // Permiso de lectura del CSV: la copia Intent(intent) conserva
 // data, type, extras (EXTRA_STREAM) y ClipData; se añade
@@ -465,8 +473,13 @@ class ShareTrampolineActivity : Activity() {
         try {
             // La copia conserva data, type, extras (EXTRA_STREAM)
             // y ClipData. Fuera los flags que atan la entrega a la
-            // tarea emisora; dentro NEW_TASK|CLEAR_TOP|SINGLE_TOP
-            // para aterrizar en la tarea propia o en su raíz
+            // tarea emisora y fuera EXCLUDE_FROM_RECENTS|NO_HISTORY:
+            // Android añade EXCLUDE_FROM_RECENTS al intent de esta
+            // trampolín por su manifiesto, y si viajara en la copia
+            // la tarea de MainActivity creada en frío quedaría
+            // excluida de Recientes y desaparecería al volver
+            // atrás. Dentro NEW_TASK|CLEAR_TOP|SINGLE_TOP para
+            // aterrizar en la tarea propia o en su raíz
             // superviviente, y GRANT_READ para que el permiso de
             // lectura del CSV viaje con el reenvío.
             val forwarded = Intent(received).apply {
@@ -480,7 +493,9 @@ class ShareTrampolineActivity : Activity() {
                         Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
                             Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
                             Intent.FLAG_ACTIVITY_FORWARD_RESULT or
-                            Intent.FLAG_ACTIVITY_PREVIOUS_IS_TOP
+                            Intent.FLAG_ACTIVITY_PREVIOUS_IS_TOP or
+                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
+                            Intent.FLAG_ACTIVITY_NO_HISTORY
                         ).inv()
                     ) or Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -587,6 +602,14 @@ function applyTrampolineManifest(androidManifest, androidPackage, mimeTypes) {
       "with-safe-share-intent: no se encuentra .MainActivity en el manifiesto."
     );
   }
+
+  // MainActivity es la app normal: su tarea queda en Recientes
+  // con su estado al volver atrás. Explícito en el manifiesto
+  // para que ningún otro plugin le deje los atributos de la
+  // trampolín (excludeFromRecents/noHistory son solo de ella).
+  mainActivity.$["android:excludeFromRecents"] = "false";
+  mainActivity.$["android:noHistory"] = "false";
+  mainActivity.$["android:autoRemoveFromRecents"] = "false";
 
   let removedFromMain = 0;
   if (Array.isArray(mainActivity["intent-filter"])) {
@@ -798,8 +821,9 @@ function validateNoModuleRedirect(result) {
   }
   // Sin ramas muertas en el módulo: ni la redirección antigua en
   // ninguna de sus formas, ni clasificación por actividad actual
-  // en los logs de emisión/consumo. moveTaskToBack conserva su
-  // isTaskRoot (retorno en un atrás, no es la redirección).
+  // en los logs de emisión/consumo. moveTaskToBack solo registra
+  // si es raíz en su log (retorno en un atrás, no es la
+  // redirección) y nunca hace finish().
   const forbidden = [
     "LPD_INTRUDER_GATE",
     "puerta-intrusa",
@@ -850,6 +874,78 @@ const FORENSIC_MARKER = "LPD_INTENT_FORENSIC_20261212";
 // El SEND lo recibe ahora la trampolín sin React y lo reenvía a
 // MainActivity ya en su tarea; el módulo solo emite en la raíz y
 // no clasifica por la actividad actual.
+// Retorno en un atrás tras importar: nunca finish(). Con la
+// trampolín MainActivity es raíz de su propia tarea (en frío la
+// crea el reenvío, en caliente es la superviviente), así que
+// moveTaskToBack(true) mueve la tarea al fondo, revela la app
+// emisora y LPD queda abierta en Recientes con su estado. La
+// rama anterior hacía finish() si la actividad no era raíz
+// (pensada para la intrusa en tarea ajena, ya imposible sin
+// filtro SEND en MainActivity) y consumía la instancia: la app
+// desaparecía al volver atrás.
+const MOVE_TASK_TO_BACK_SIMPLE_BLOCK = `        // LPD_MOVE_TASK_TO_BACK
+        Function("moveTaskToBack") {
+            instance?.currentActivity?.moveTaskToBack(true) ?: false
+        }`;
+
+const MOVE_TASK_TO_BACK_FINISH_BLOCK = `        // LPD_MOVE_TASK_TO_BACK
+        Function("moveTaskToBack") {
+            val activity = instance?.currentActivity
+            if (activity == null) {
+                Log.w("LPDShareIntent", "moveTaskToBack sin actividad actual")
+                false
+            } else if (activity.isTaskRoot) {
+                val moved = activity.moveTaskToBack(true)
+                Log.i("LPDShareIntent", "moveTaskToBack raíz taskId=" + activity.taskId + " resultado=" + moved)
+                moved
+            } else {
+                Log.i("LPDShareIntent", "moveTaskToBack no raíz taskId=" + activity.taskId + ": finish() para revelar la app anterior")
+                activity.finish()
+                true
+            }
+        }`;
+
+const MOVE_TASK_TO_BACK_BLOCK = `        // LPD_MOVE_TASK_TO_BACK
+        Function("moveTaskToBack") {
+            val activity = instance?.currentActivity
+            if (activity == null) {
+                Log.w("LPDShareIntent", "moveTaskToBack sin actividad actual")
+                false
+            } else {
+                val moved = activity.moveTaskToBack(true)
+                Log.i("LPDShareIntent", "moveTaskToBack taskId=" + activity.taskId + " raiz=" + activity.isTaskRoot + " resultado=" + moved)
+                moved
+            }
+        }`;
+
+// Migra cualquier bloque moveTaskToBack anterior al actual.
+// Sin bloque (módulo limpio) no toca nada: lo inserta el paso 8
+// de applyForensicPatch tras clearShareIntent.
+function applyMoveTaskToBackPatch(result) {
+  if (result.includes(MOVE_TASK_TO_BACK_BLOCK)) {
+    return result;
+  }
+  for (const oldBlock of [
+    MOVE_TASK_TO_BACK_FINISH_BLOCK,
+    MOVE_TASK_TO_BACK_SIMPLE_BLOCK,
+  ]) {
+    const matches = countText(result, oldBlock);
+    if (matches === 1) {
+      return result.replace(oldBlock, MOVE_TASK_TO_BACK_BLOCK);
+    }
+    if (matches > 1) {
+      throw new Error(
+        "Se esperaba exactamente un bloque moveTaskToBack; encontrados: " +
+          matches
+      );
+    }
+  }
+  if (result.includes('Function("moveTaskToBack")')) {
+    throw new Error("Bloque moveTaskToBack existente no reconocido.");
+  }
+  return result;
+}
+
 function validateForensicPatch(result) {
   const required = [
     FORENSIC_MARKER,
@@ -866,7 +962,7 @@ function validateForensicPatch(result) {
     'consumeShareIntent(activity, if (fromNewIntent) "OnNewIntent" else "getShareIntent")',
     'Function("moveTaskToBack")',
     "activity.moveTaskToBack(true)",
-    "activity.finish()",
+    '"moveTaskToBack taskId="',
   ];
   for (const token of required) {
     if (!result.includes(token)) {
@@ -879,6 +975,9 @@ function validateForensicPatch(result) {
     "handleShareIntent(intent, fromNewIntent = true)",
     "Se conserva el módulo principal existente",
     ' + " stream=" + streamExtra',
+    // El retorno en un atrás nunca consume la instancia.
+    "moveTaskToBack no raíz",
+    "activity.finish()",
   ];
   for (const token of forbidden) {
     if (result.includes(token)) {
@@ -927,6 +1026,9 @@ function applyForensicPatch(source) {
       'Log.i("LPDShareIntent", "Intent consumido tras emitir: origen=" + origin)'
     );
     result = applySingletonIdentityPatch(result);
+    // Migración del retorno en un atrás: fuera la rama finish()
+    // de actividad no raíz; moveTaskToBack nunca consume LPD.
+    result = applyMoveTaskToBackPatch(result);
     validateForensicPatch(result);
     return result;
   }
@@ -1082,40 +1184,18 @@ function applyForensicPatch(source) {
         }`;
   result = replaceOnce(result, oldClear, newClear, "clearShareIntent consume");
 
-  // 8. moveTaskToBack: si la actividad es raíz mueve la tarea al
-  // fondo; si no es raíz, finish() revela la app anterior sin
-  // mover una tarea ajena. Se registra el resultado.
-  const oldMove = `        // LPD_MOVE_TASK_TO_BACK
-        Function("moveTaskToBack") {
-            instance?.currentActivity?.moveTaskToBack(true) ?: false
-        }`;
-  const newMove = `        // LPD_MOVE_TASK_TO_BACK
-        Function("moveTaskToBack") {
-            val activity = instance?.currentActivity
-            if (activity == null) {
-                Log.w("LPDShareIntent", "moveTaskToBack sin actividad actual")
-                false
-            } else if (activity.isTaskRoot) {
-                val moved = activity.moveTaskToBack(true)
-                Log.i("LPDShareIntent", "moveTaskToBack raíz taskId=" + activity.taskId + " resultado=" + moved)
-                moved
-            } else {
-                Log.i("LPDShareIntent", "moveTaskToBack no raíz taskId=" + activity.taskId + ": finish() para revelar la app anterior")
-                activity.finish()
-                true
-            }
-        }`;
-  if (countText(result, oldMove) === 1) {
-    result = result.replace(oldMove, newMove);
-  } else if (!result.includes('Function("moveTaskToBack")')) {
+  // 8. moveTaskToBack: mueve la tarea al fondo y revela la app
+  // emisora conservando LPD en Recientes; nunca finish() (ver
+  // MOVE_TASK_TO_BACK_BLOCK). Si el módulo limpio no lo trae, se
+  // inserta tras clearShareIntent.
+  result = applyMoveTaskToBackPatch(result);
+  if (!result.includes('Function("moveTaskToBack")')) {
     result = replaceOnce(
       result,
       newClear,
-      newClear + "\n\n" + newMove,
+      newClear + "\n\n" + MOVE_TASK_TO_BACK_BLOCK,
       "inserción moveTaskToBack"
     );
-  } else {
-    throw new Error("Bloque moveTaskToBack existente no reconocido.");
   }
 
   // 9. Log en getShareIntent: qué había en el singleton al refrescar.
