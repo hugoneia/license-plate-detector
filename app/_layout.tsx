@@ -297,6 +297,17 @@ function RootNavigatorContent({
   // huella de contenido (mismo CSV = mismo id, con el nombre que
   // sea o sin nombre, venga de la URI que venga).
   useEffect(() => {
+    // Log de puerta visible en release: si el intent llega pero el
+    // diálogo no aparece, el bugreport dice si fue isReady, si no
+    // había fichero o si offer() decidió otra cosa. Sin nombres ni
+    // URI en el log.
+    if (hasShareIntent) {
+      console.log(
+        `[LPD][SHARE] inst=${shareInstanceTag} src=intent-gate decision=${
+          isReady ? "process" : "blocked-not-ready"
+        } isReady=${isReady} files=${shareIntent.files?.length ?? 0}`
+      );
+    }
     if (!isReady || !hasShareIntent) return;
 
     const candidateFiles = shareIntent.files ?? [];
@@ -532,6 +543,50 @@ function RootNavigatorContent({
       `[LPD][SHARE] id=${shareLogId(pendingParkingShare?.id)} inst=${shareInstanceTag} src=dialog decision=show`
     );
   }, [shareDialog, pendingParkingShare]);
+
+  // Log de puertas del diálogo visible en release, solo cuando
+  // cambia la firma (pendiente + bloqueos): si hay CSV en el hueco
+  // y el diálogo no se pinta, el bugreport dice qué puerta lo
+  // retiene (arranque, bloqueo PIN, carga de matrículas, app no
+  // activa o importación en curso) en vez de parecer que el intent
+  // se perdió.
+  const shareDialogGateSignatureRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pendingParkingShare) {
+      shareDialogGateSignatureRef.current = null;
+      return;
+    }
+    const blockers = [
+      pendingParkingShare.state === "importing" ? "importing" : null,
+      !startupReady ? "startup" : null,
+      !lockStatusReady ? "lock-status" : null,
+      isLocked ? "locked" : null,
+      platesLoading ? "plates-loading" : null,
+      !appIsActive ? "app-inactive" : null,
+    ].filter((blocker): blocker is string => blocker !== null);
+    const signature = [
+      pendingParkingShare.id,
+      pendingParkingShare.state,
+      blockers.join(",") || "show",
+    ].join("|");
+    if (shareDialogGateSignatureRef.current === signature) return;
+    shareDialogGateSignatureRef.current = signature;
+    console.log(
+      `[LPD][SHARE] id=${shareLogId(pendingParkingShare.id)} inst=${shareInstanceTag} src=dialog-gate decision=${
+        shareDialog ? "show" : "blocked"
+      } state=${pendingParkingShare.state} startupReady=${startupReady} lockStatusReady=${lockStatusReady} isLocked=${isLocked} platesLoading=${platesLoading} appIsActive=${appIsActive} blockers=${
+        blockers.join(",") || "none"
+      }`
+    );
+  }, [
+    pendingParkingShare,
+    shareDialog,
+    startupReady,
+    lockStatusReady,
+    isLocked,
+    platesLoading,
+    appIsActive,
+  ]);
 
   useEffect(() => {
     if (Platform.OS === 'web' || !lockEnabled) return;
