@@ -58,6 +58,7 @@ import {
 } from "@/lib/preferences-storage";
 import { shareCsvFile } from "@/lib/share-csv";
 import { ExportProgressOverlay } from "@/components/export-progress-overlay";
+import { useDraggableScrollbar } from "@/components/draggable-scrollbar";
 import { scheduleClipboardClear } from "@/lib/clipboard-expiry";
 import {
   createPlateLeadingZerosAutocomplete,
@@ -143,6 +144,13 @@ export default function HistoryScreen() {
   const colors = useColors();
   const { anonymizePlate } = usePlateAnonymization();
   const insets = useSafeAreaInsets();
+  // Barra de scroll arrastrable del listado principal: indica la
+  // posicion y al deslizarla mueve el listado a la vez. El scroll
+  // normal no re-renderiza la pantalla (Animated.Value + refs).
+  const historyScrollbar =
+    useDraggableScrollbar<GroupedLicensePlate>({
+      trackColor: colors.border,
+    });
 
   const [searchQuery, setSearchQuery] = useState(
     () => getHistorySearchQuery()
@@ -2810,7 +2818,15 @@ export default function HistoryScreen() {
                 )}
             </View>
           ) : (
+            <View className="flex-1 relative">
             <FlatList
+              ref={historyScrollbar.listRef}
+              onScroll={historyScrollbar.onScroll}
+              onLayout={historyScrollbar.onLayout}
+              onContentSizeChange={
+                historyScrollbar.onContentSizeChange
+              }
+              scrollEventThrottle={16}
               data={filteredGrouped}
               renderItem={({
                 item,
@@ -3019,7 +3035,15 @@ export default function HistoryScreen() {
               showsVerticalScrollIndicator={
                 false
               }
+              contentContainerStyle={{
+                // Carril reservado a la derecha para la barra de
+                // scroll arrastrable, sin tapar el tipo de
+                // estacionamiento ni el indicador ⦾/⦿.
+                paddingRight: 16,
+              }}
             />
+            {historyScrollbar.scrollbar}
+            </View>
           )}
         </View>
       </ScreenContainer>
