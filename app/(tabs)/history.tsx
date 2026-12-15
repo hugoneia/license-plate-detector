@@ -59,6 +59,7 @@ import {
 import { shareCsvFile } from "@/lib/share-csv";
 import { ExportProgressOverlay } from "@/components/export-progress-overlay";
 import { useDraggableScrollbar } from "@/components/draggable-scrollbar";
+import { buildScrollbarBlocks } from "@/lib/scrollbar-math";
 import { scheduleClipboardClear } from "@/lib/clipboard-expiry";
 import {
   createPlateLeadingZerosAutocomplete,
@@ -147,14 +148,6 @@ export default function HistoryScreen() {
   const colors = useColors();
   const { anonymizePlate } = usePlateAnonymization();
   const insets = useSafeAreaInsets();
-  // Barra de scroll arrastrable del listado principal: indica la
-  // posicion y al deslizarla mueve el listado a la vez. El scroll
-  // normal no re-renderiza la pantalla (Animated.Value + refs).
-  const historyScrollbar =
-    useDraggableScrollbar<GroupedLicensePlate>({
-      trackColor: colors.border,
-    });
-
   const [searchQuery, setSearchQuery] = useState(
     () => getHistorySearchQuery()
   );
@@ -482,6 +475,62 @@ export default function HistoryScreen() {
         item.licensePlate.toUpperCase().includes(upperQuery)
     );
   }, [commandGrouped, searchQuery, isCommandMode]);
+
+  // Barra de scroll arrastrable del listado principal: indica la
+  // posicion y al deslizarla salta por bloques de dias/semanas
+  // con burbuja de fecha, sin cargar cada fila intermedia (con
+  // el dedo en el listado se iba mas rapido que con la barra).
+  // El scroll normal no re-renderiza la pantalla
+  // (Animated.Value + refs). En /ESP! el orden es por
+  // puntuacion, no por fecha: sin bloques y la burbuja muestra
+  // la posicion en la lista.
+  const scrollbarBlocks = useMemo(
+    () =>
+      historyCommand === "ESP"
+        ? { granularity: "week" as const, startIndices: [] }
+        : buildScrollbarBlocks(
+            filteredGrouped.map((item) => item.lastSeen)
+          ),
+    [filteredGrouped, historyCommand]
+  );
+  const getScrollbarDragLabel = useCallback(
+    (index: number) => {
+      const item = filteredGrouped[index];
+      if (!item) return null;
+      if (historyCommand === "ESP") {
+        return `${index + 1} / ${filteredGrouped.length}`;
+      }
+      const date = new Date(item.lastSeen);
+      if (scrollbarBlocks.granularity === "week") {
+        const monday = new Date(
+          date.getFullYear(),
+          date.getMonth(),
+          date.getDate()
+        );
+        monday.setDate(
+          monday.getDate() - ((monday.getDay() + 6) % 7)
+        );
+        return `Semana del ${monday.toLocaleDateString("es-ES", {
+          day: "numeric",
+          month: "short",
+          year: "numeric",
+        })}`;
+      }
+      return date.toLocaleDateString("es-ES", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+    },
+    [filteredGrouped, historyCommand, scrollbarBlocks.granularity]
+  );
+  const historyScrollbar =
+    useDraggableScrollbar<GroupedLicensePlate>({
+      trackColor: colors.border,
+      itemCount: filteredGrouped.length,
+      blockStartIndices: scrollbarBlocks.startIndices,
+      getDragLabel: getScrollbarDragLabel,
+    });
 
   // Manejar botón de atrás: cerrar detalle antes de cambiar de pestaña
   const handleBackPress = useCallback(() => {
@@ -2863,6 +2912,19 @@ export default function HistoryScreen() {
                 historyScrollbar.onContentSizeChange
               }
               scrollEventThrottle={16}
+              // Precarga al saltar con la barra: cada lote llena
+              // la pantalla y su entorno de una vez (antes el
+              // lote por defecto dejaba huecos cargando al llegar
+              // abajo) y la ventana de renderizado no mantiene
+              // filas a muchas pantallas de distancia. Sin
+              // getItemLayout: la altura de fila varia (motivo
+              // /ESP!, escala de fuente) y un alto fijo falso
+              // provocaria saltos.
+              initialNumToRender={16}
+              maxToRenderPerBatch={16}
+              windowSize={7}
+              updateCellsBatchingPeriod={16}
+              removeClippedSubviews
               data={filteredGrouped}
               renderItem={({
                 item,
