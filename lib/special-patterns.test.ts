@@ -61,7 +61,7 @@ describe("rankSpecialPlates (/ESP!)", () => {
     expect(ranked[0].confirmedZones).toBe(3);
     expect(ranked[0].maxZoneDistanceKm).toBeGreaterThan(17);
     expect(ranked[0].maxZoneDistanceKm).toBeLessThan(19);
-    expect(ranked[0].reason).toContain("3 zonas · máx. 18 km");
+    expect(ranked[0].reason).toContain("Zonas: 3 · máx. 18 km");
     expect(ranked[0].reason).toContain("6 detecciones");
   });
 
@@ -97,7 +97,7 @@ describe("rankSpecialPlates (/ESP!)", () => {
 
     expect(ranked).toHaveLength(1);
     expect(ranked[0].parkingTypeCodes).toEqual(["PM", "DF", "AC"]);
-    expect(ranked[0].reason).toBe("PM/DF/AC · 6 detecciones");
+    expect(ranked[0].reason).toBe("Tipos: PM/DF/AC · 6 detecciones");
   });
 
   it("la variedad con pocas detecciones o con SD no es patrón", () => {
@@ -133,7 +133,7 @@ describe("rankSpecialPlates (/ESP!)", () => {
 
     expect(ranked).toHaveLength(1);
     expect(ranked[0].maxDetectionsWithinCloseRadius).toBe(12);
-    expect(ranked[0].reason).toBe("12 detecciones en 60 m");
+    expect(ranked[0].reason).toBe("Cercanía: 12 detecciones en 60 m");
   });
 
   it("pocas detecciones próximas no bastan y una matrícula normal no sale", () => {
@@ -167,10 +167,10 @@ describe("rankSpecialPlates (/ESP!)", () => {
     const ranked = rankSpecialPlates([noGps]);
 
     expect(ranked).toHaveLength(1);
-    expect(ranked[0].reason).toBe("PM/DF/AC/OT · 6 detecciones");
+    expect(ranked[0].reason).toBe("Tipos: PM/DF/AC/OT · 6 detecciones");
   });
 
-  it("ordena por puntuación combinada de las tres señales", () => {
+  it("varias señales primero y luego intercala variedad antes que cercanía", () => {
     // Combinada: dos zonas lejanas confirmadas, tres tipos y
     // seis detecciones en 60 m en la primera zona.
     const combined = group("1111MMM", [
@@ -204,15 +204,97 @@ describe("rankSpecialPlates (/ESP!)", () => {
       combined,
     ]);
 
+    // La combinada va primera; entre las de una sola señal, la
+    // de variedad de tipos se intercala antes que la de
+    // cercanía, aunque esta tenga más detecciones agrupadas.
     expect(ranked.map((plate) => plate.group.licensePlate)).toEqual([
       "1111MMM",
-      "2222NNN",
       "3333PPP",
+      "2222NNN",
     ]);
-    expect(ranked[0].reason).toContain("2 zonas");
-    expect(ranked[0].reason).toContain("PM/DF/AC");
-    expect(ranked[0].reason).toContain("6 detecciones en 60 m");
+    expect(ranked[0].reason).toContain("Zonas: 2");
+    expect(ranked[0].reason).toContain("Tipos: PM/DF/AC");
+    expect(ranked[0].reason).toContain(
+      "Cercanía: 6 detecciones en 60 m"
+    );
     expect(ranked[0].score).toBeGreaterThan(ranked[1].score);
-    expect(ranked[1].score).toBeGreaterThan(ranked[2].score);
+    expect(ranked[0].score).toBeGreaterThan(ranked[2].score);
+  });
+
+  it("la diversidad de tipos no queda enterrada por muchas de cercanía", () => {
+    // Diez matrículas con 20 detecciones agrupadas en 60 m:
+    // antes ocupaban todo lo alto de la lista.
+    const closePlates = Array.from({ length: 10 }, (_, plateIndex) => {
+      const plate = `200${plateIndex}CCC`;
+      return group(
+        plate,
+        Array.from({ length: 20 }, (_, index) =>
+          entry(plate, (index % 4) * 0.0001)
+        )
+      );
+    });
+    // Una con gran diversidad: los cuatro tipos que citó el
+    // usuario (PMR, doble fila, acera, otros), repartidos.
+    const variedTypes: ParkingLocation[] = [
+      "parking_movilidad",
+      "doble_fila",
+      "acera",
+      "otro_tipo",
+      "parking_movilidad",
+      "doble_fila",
+      "acera",
+      "otro_tipo",
+    ];
+    const varied = group(
+      "3000DDD",
+      variedTypes.map((type, index) =>
+        entry("3000DDD", index * 0.001, type)
+      )
+    );
+
+    const ranked = rankSpecialPlates([...closePlates, varied]);
+
+    expect(ranked[0].group.licensePlate).toBe("3000DDD");
+    expect(ranked[0].reason).toContain("Tipos: PM/DF/AC/OT");
+    // Y la cercanía sigue apareciendo justo después.
+    expect(ranked[1].reason).toContain("Cercanía:");
+  });
+
+  it("la cercanía tiene tope: agrupar muchísimo no supera a la máxima variedad", () => {
+    const hugeClose = group(
+      "4000FFF",
+      Array.from({ length: 60 }, (_, index) =>
+        entry("4000FFF", (index % 4) * 0.0001)
+      )
+    );
+    const allTypes: ParkingLocation[] = [
+      "parking_movilidad",
+      "doble_fila",
+      "acera",
+      "otro_tipo",
+      "parking_ok",
+      "parking_movilidad",
+      "doble_fila",
+      "acera",
+      "otro_tipo",
+      "parking_ok",
+    ];
+    const maxVaried = group(
+      "5000GGG",
+      allTypes.map((type, index) =>
+        entry("5000GGG", index * 0.001, type)
+      )
+    );
+
+    const ranked = rankSpecialPlates([hugeClose, maxVaried]);
+    const close = ranked.find(
+      (plate) => plate.group.licensePlate === "4000FFF"
+    );
+    const varied = ranked.find(
+      (plate) => plate.group.licensePlate === "5000GGG"
+    );
+
+    expect(varied?.score).toBeGreaterThan(close?.score ?? 0);
+    expect(ranked[0].group.licensePlate).toBe("5000GGG");
   });
 });

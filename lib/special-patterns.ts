@@ -23,6 +23,15 @@ import { isValidGpsLocation } from "./history-command-filter";
  * 3. Muchas detecciones en un lugar muy próximo: dentro de un
  *    radio de 60 m.
  *
+ * Orden reequilibrado tras probarlo en APK: la señal de 60 m
+ * ahogaba a la de variedad de tipos, porque muchas matrículas
+ * la superan con puntuación alta y la variedad de 3 tipos
+ * puntuaba bajo. Ahora cada señal se normaliza con tope (la de
+ * 60 m con el tope más bajo), las matrículas con varias
+ * señales van primero y el resto se intercala por señal
+ * principal (variedad, zonas, cercanía), para que la
+ * diversidad de tipos se vea arriba y no enterrada.
+ *
  * No se usa la hora del día ni "saltos imposibles": el usuario
  * duplica registros y edita hora y coordenadas a mano, así que
  * esas señales darían falsos especiales.
@@ -49,6 +58,12 @@ export const SPECIAL_MIN_DETECTIONS_FOR_VARIETY = 5;
 // Lugar muy próximo: detecciones dentro de este radio.
 export const SPECIAL_CLOSE_RADIUS_M = 60;
 export const SPECIAL_MIN_CLOSE_DETECTIONS = 6;
+// Pesos máximos de cada señal normalizada en la puntuación
+// combinada. La de cercanía tiene el tope más bajo a propósito:
+// es la más común (domicilio) y no debe ahogar a las demás.
+export const SPECIAL_FAR_WEIGHT = 40;
+export const SPECIAL_VARIETY_WEIGHT = 40;
+export const SPECIAL_CLOSE_WEIGHT = 30;
 
 const PARKING_TYPE_CODES: Record<string, string> = {
   parking_movilidad: "PM",
@@ -71,6 +86,8 @@ export type SpecialPlate = {
   maxZoneDistanceKm: number;
   parkingTypeCodes: string[];
   maxDetectionsWithinCloseRadius: number;
+  /** Señales superadas, para intercalar la lista por señal. */
+  signals: { farApart: boolean; varied: boolean; closeCluster: boolean };
 };
 
 type Point = { x: number; y: number; latitude: number; longitude: number };
@@ -195,8 +212,10 @@ function formatKm(km: number): string {
 }
 
 /**
- * Matrículas especiales ordenadas por puntuación combinada
- * (desempate: más detecciones, más reciente, matrícula). Solo
+ * Matrículas especiales: primero las de varias señales por
+ * puntuación combinada y después las de una sola señal
+ * intercaladas variedad/zonas/cercanía (desempate: más
+ * detecciones, más reciente, matrícula). Solo
  * entra una matrícula si al menos una señal supera su umbral;
  * el motivo dice en claro qué señales la han metido.
  */
@@ -231,35 +250,87 @@ export function rankSpecialPlates(
       continue;
     }
 
+    // Cada señal se normaliza a 0..1 con tope, para que ninguna
+    // crezca sin límite: ni 30 detecciones en 60 m ni una
+    // distancia enorme pueden ahogar a la variedad de tipos.
+    const farNorm = isFarApart
+      ? Math.min(
+          1,
+          0.55 +
+            0.13 * (zones - 2) +
+            0.32 *
+              Math.min(
+                1,
+                Math.log10(
+                  maxDistanceKm / SPECIAL_MIN_ZONE_DISTANCE_KM + 1
+                )
+              )
+        )
+      : 0;
+    // Variedad: manda cuántos tipos hay (3 ya es patrón, 5 es el
+    // máximo posible) y, en menor medida, que estén repartidos
+    // y no sea un tipo dominante con uno suelto de cada otro.
+    const typeCounts = parkingTypeCodes.map(
+      (code) =>
+        group.entries.filter(
+          (entry) =>
+            entry.parkingLocation != null &&
+            PARKING_TYPE_CODES[entry.parkingLocation] === code
+        ).length
+    );
+    const typedDetections = typeCounts.reduce(
+      (sum, count) => sum + count,
+      0
+    );
+    const entropy =
+      typedDetections > 0 && parkingTypeCodes.length > 1
+        ? -typeCounts.reduce((sum, count) => {
+            const share = count / typedDetections;
+            return sum + share * Math.log(share);
+          }, 0) / Math.log(parkingTypeCodes.length)
+        : 0;
+    const varietyNorm = isVaried
+      ? Math.min(
+          1,
+          (0.55 +
+            0.225 *
+              (parkingTypeCodes.length - SPECIAL_MIN_PARKING_TYPES)) *
+            (0.8 + 0.2 * entropy)
+        )
+      : 0;
+    // Cercanía: crecimiento logarítmico con tope; pasar de 6 a
+    // 12 detecciones en 60 m suma, pasar de 20 a 40 apenas.
+    const closeNorm = isCloseCluster
+      ? Math.min(
+          1,
+          0.45 +
+            0.55 *
+              Math.min(
+                1,
+                Math.log2(
+                  closeDetections / SPECIAL_MIN_CLOSE_DETECTIONS
+                ) / 2
+              )
+        )
+      : 0;
+
     const score =
-      (isFarApart
-        ? 40 + (zones - 2) * 10 + Math.min(25, maxDistanceKm)
-        : 0) +
-      (isVaried
-        ? 25 +
-          (parkingTypeCodes.length - SPECIAL_MIN_PARKING_TYPES) * 12 +
-          Math.min(15, detections)
-        : 0) +
-      (isCloseCluster
-        ? 25 +
-          Math.min(
-            35,
-            (closeDetections - SPECIAL_MIN_CLOSE_DETECTIONS) * 4
-          )
-        : 0);
+      SPECIAL_FAR_WEIGHT * farNorm +
+      SPECIAL_VARIETY_WEIGHT * varietyNorm +
+      SPECIAL_CLOSE_WEIGHT * closeNorm;
 
     const reasonParts: string[] = [];
     if (isFarApart) {
       reasonParts.push(
-        `${zones} zonas · máx. ${formatKm(maxDistanceKm)} km`
+        `Zonas: ${zones} · máx. ${formatKm(maxDistanceKm)} km`
       );
     }
     if (isVaried) {
-      reasonParts.push(parkingTypeCodes.join("/"));
+      reasonParts.push(`Tipos: ${parkingTypeCodes.join("/")}`);
     }
     if (isCloseCluster) {
       reasonParts.push(
-        `${closeDetections} detecciones en ${SPECIAL_CLOSE_RADIUS_M} m`
+        `Cercanía: ${closeDetections} detecciones en ${SPECIAL_CLOSE_RADIUS_M} m`
       );
     }
     if (!isCloseCluster || detections > closeDetections) {
@@ -277,14 +348,57 @@ export function rankSpecialPlates(
       maxZoneDistanceKm: maxDistanceKm,
       parkingTypeCodes,
       maxDetectionsWithinCloseRadius: closeDetections,
+      signals: {
+        farApart: isFarApart,
+        varied: isVaried,
+        closeCluster: isCloseCluster,
+      },
     });
   }
 
-  return ranked.sort(
-    (a, b) =>
-      b.score - a.score ||
-      b.detections - a.detections ||
-      b.group.lastSeen - a.group.lastSeen ||
-      a.group.licensePlate.localeCompare(b.group.licensePlate)
+  const byScore = (a: SpecialPlate, b: SpecialPlate) =>
+    b.score - a.score ||
+    b.detections - a.detections ||
+    b.group.lastSeen - a.group.lastSeen ||
+    a.group.licensePlate.localeCompare(b.group.licensePlate);
+
+  // Primero las que superan varias señales a la vez. Después,
+  // las de una sola señal intercaladas por señal en orden
+  // variedad -> zonas -> cercanía, cada grupo ordenado por su
+  // puntuación: así la diversidad de tipos aparece arriba
+  // aunque haya decenas de matrículas con muchas detecciones
+  // agrupadas en 60 m, que era lo que dominaba la lista.
+  const signalCount = (plate: SpecialPlate) =>
+    Number(plate.signals.farApart) +
+    Number(plate.signals.varied) +
+    Number(plate.signals.closeCluster);
+  const multiSignal = ranked
+    .filter((plate) => signalCount(plate) >= 2)
+    .sort(byScore);
+  const singleSignalBuckets = [
+    ranked.filter(
+      (plate) => signalCount(plate) === 1 && plate.signals.varied
+    ),
+    ranked.filter(
+      (plate) => signalCount(plate) === 1 && plate.signals.farApart
+    ),
+    ranked.filter(
+      (plate) =>
+        signalCount(plate) === 1 && plate.signals.closeCluster
+    ),
+  ].map((bucket) => bucket.sort(byScore));
+
+  const interleaved: SpecialPlate[] = [...multiSignal];
+  const longestBucket = Math.max(
+    0,
+    ...singleSignalBuckets.map((bucket) => bucket.length)
   );
+  for (let index = 0; index < longestBucket; index += 1) {
+    for (const bucket of singleSignalBuckets) {
+      if (index < bucket.length) {
+        interleaved.push(bucket[index]);
+      }
+    }
+  }
+  return interleaved;
 }
