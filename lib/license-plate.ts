@@ -34,29 +34,39 @@ export function normalizePlateCompact(plate: string): string {
   return plate.trim().toUpperCase().replace(/\s+/g, "");
 }
 
-const PLATE_CONSONANT_REGEX = /[BCDFGHJKLMNPRSTVWXYZ]/;
-const PLATE_STARTS_WITH_CONSONANT_REGEX =
-  /^[BCDFGHJKLMNPRSTVWXYZ]/;
+const PLATE_DIGITS_THEN_CONSONANTS_REGEX =
+  /^([1-9]\d{0,2})([BCDFGHJKLMNPRSTVWXYZ]{1,3})$/;
 
 /**
  * Autocompletado con ceros a la izquierda de la cifra de una
- * matrícula europea (XXXXYYY) mientras se escribe:
+ * matrícula europea (XXXXYYY), SOLO en la escritura inicial:
  * "66M" -> "0066M", "7MNL" -> "0007MNL".
  *
  * Es con estado, una instancia por campo de texto, porque importa
- * cómo empezó la escritura:
- * - Si se empieza por números y luego aparece una consonante, se
- *   completa la cifra a 4 dígitos con ceros delante.
+ * el valor anterior: solo completa en la transición en la que,
+ * habiendo escrito solo dígitos (1 a 3, sin cero delante), llega
+ * la primera consonante al final, o cuando ese texto llega de
+ * golpe en un campo vacío (pegar). Todo lo demás es editar un
+ * texto ya escrito y nunca autocompleta:
+ * - Borrar un dígito de "8735XXX" dejándolo en "875XXX" no añade
+ *   un 0 delante, ni al insertar después el dígito correcto
+ *   ("8765XXX"), ni al corregir en medio: el valor anterior ya
+ *   tenía consonantes.
  * - Si se empieza por consonantes sin números delante ("MMM"), no
  *   se completa en ningún momento posterior de esa escritura,
  *   aunque luego se inserte un número delante de las consonantes:
  *   el usuario está buscando por las letras y debe poder poner el
  *   número que quiera sin que aparezcan "000" que se lo impidan.
- * La supresión se reinicia al vaciar el campo o al borrar todas
- * las consonantes, que es cuando empieza una escritura nueva.
+ * Al vaciar el campo la próxima escritura empieza de cero:
+ * "MMM" -> "" -> "66M" sí completa. Borrar todas las consonantes
+ * dejando solo dígitos también vuelve a la escritura inicial,
+ * como hasta ahora.
  *
  * No toca comandos ("/...") ni ningún otro texto. El valor debe
- * venir ya en mayúsculas, como hacen los llamantes.
+ * venir ya en mayúsculas, como hacen los llamantes. Si el campo
+ * se siembra con un valor ya escrito (búsqueda restaurada o
+ * matrícula inicial de Entrada Rápida), editarlo no autocompleta;
+ * sembrado solo con dígitos, la primera consonante sí completa.
  */
 export function createPlateLeadingZerosAutocomplete(
   initialValue = ""
@@ -64,34 +74,28 @@ export function createPlateLeadingZerosAutocomplete(
   apply: (value: string) => string;
   reset: (value?: string) => void;
 } {
-  let consonantsFirst =
-    PLATE_STARTS_WITH_CONSONANT_REGEX.test(initialValue);
+  let previousValue = initialValue;
 
   return {
     apply(value: string): string {
-      if (!PLATE_CONSONANT_REGEX.test(value)) {
-        // Sin consonantes no hay nada que completar y la próxima
-        // escritura empieza de cero: "MMM" -> "" -> "66M" sí
-        // completa, igual que borrar las letras y teclear cifras.
-        consonantsFirst = false;
-        return value;
-      }
-      if (PLATE_STARTS_WITH_CONSONANT_REGEX.test(value)) {
-        consonantsFirst = true;
-      }
-      if (consonantsFirst) {
-        return value;
-      }
       const match =
-        /^([1-9]\d{0,2})([BCDFGHJKLMNPRSTVWXYZ]{1,3})$/.exec(value);
-      if (!match) {
-        return value;
-      }
-      return `${match[1].padStart(4, "0")}${match[2]}`;
+        PLATE_DIGITS_THEN_CONSONANTS_REGEX.exec(value);
+      // Escritura inicial: el campo estaba vacío o contenía
+      // exactamente los dígitos a los que ahora se añade la
+      // consonante. Si el valor anterior ya tenía consonantes
+      // (matrícula escrita, consonantes primero, comando), es
+      // una edición y se devuelve tal cual.
+      const isInitialWriting =
+        match !== null &&
+        (previousValue === "" || previousValue === match[1]);
+      const result = isInitialWriting
+        ? `${match[1].padStart(4, "0")}${match[2]}`
+        : value;
+      previousValue = result;
+      return result;
     },
     reset(value = ""): void {
-      consonantsFirst =
-        PLATE_STARTS_WITH_CONSONANT_REGEX.test(value);
+      previousValue = value;
     },
   };
 }
