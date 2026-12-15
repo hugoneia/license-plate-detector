@@ -75,6 +75,9 @@ import {
   parkingOkIndicator,
   setHistorySearchQuery,
 } from "@/lib/history-command-filter";
+// /ESP! patrones especiales: módulo aislado, borrar este import
+// y los bloques marcados "/ESP!" para eliminar el comando.
+import { rankSpecialPlates } from "@/lib/special-patterns";
 import { useAlertActions } from "@/hooks/use-alerts";
 import { useAppDialogActions } from "@/hooks/use-app-dialog";
 import { useColors } from "@/hooks/use-colors";
@@ -314,6 +317,7 @@ export default function HistoryScreen() {
           "/SD! — Sin definir / No GPS",
           "/OK! — Parking OK",
           "/HOME! — Domicilio / Garaje",
+          "/ESP! — Patrones especiales (zonas, tipos, 60 m)",
           "/HELP! — Mostrar esta ayuda",
         ].join("\n"),
         buttons: [{ text: "ACEPTAR" }],
@@ -400,7 +404,7 @@ export default function HistoryScreen() {
   // primera (fecha -> comando -> agrupado) no depende del texto del
   // buscador, así teclear solo filtra los grupos ya calculados.
   // Mismo orden de operaciones y mismos resultados que antes.
-  const commandGrouped = useMemo(() => {
+  const { commandGrouped, specialPlateReasons } = useMemo(() => {
     const startDate = filterStartDate ? new Date(filterStartDate) : null;
     const endDate = filterEndDate ? new Date(filterEndDate) : null;
     if (startDate) startDate.setHours(0, 0, 0, 0);
@@ -414,6 +418,33 @@ export default function HistoryScreen() {
       startMs === null && endMs === null
         ? plates
         : plates.filter((entry) => matchesDateFilter(entry.timestamp));
+    // /ESP! patrones especiales (fácil de eliminar: este bloque,
+    // el import de rankSpecialPlates, el motivo en la fila y
+    // lib/special-patterns.ts). Ordena las matrículas por
+    // puntuación combinada con el motivo visible. Solo se
+    // calcula con el comando completo: este memo no depende del
+    // texto del buscador, solo del comando reconocido, así que
+    // teclear no lo recalcula. Respeta el filtro de fechas como
+    // el resto de comandos.
+    if (historyCommand === "ESP") {
+      const ranked = rankSpecialPlates(
+        groupLicensePlates(
+          [...filteredEntries].sort(
+            (a, b) => b.timestamp - a.timestamp
+          ),
+          true
+        )
+      );
+      return {
+        commandGrouped: ranked.map((plate) => plate.group),
+        specialPlateReasons: new Map(
+          ranked.map((plate) => [
+            plate.group.licensePlate,
+            plate.reason,
+          ])
+        ),
+      };
+    }
     const commandEntries: LicensePlateEntry[] = isParkingOkCommand
       ? filterParkingOkEntriesByHistoryCommand(
           combineParkingOkHistoryEntries(
@@ -426,10 +457,13 @@ export default function HistoryScreen() {
           homeLocations
         )
       : filterEntriesByHistoryCommand(filteredEntries, historyCommand);
-    return groupLicensePlates(
-      [...commandEntries].sort((a, b) => b.timestamp - a.timestamp),
-      true
-    );
+    return {
+      commandGrouped: groupLicensePlates(
+        [...commandEntries].sort((a, b) => b.timestamp - a.timestamp),
+        true
+      ),
+      specialPlateReasons: new Map<string, string>(),
+    };
   }, [
     plates,
     parkingOkEntries,
@@ -2731,7 +2765,9 @@ export default function HistoryScreen() {
           {filteredGrouped.length === 0 ? (
             <View className="flex-1 items-center justify-center gap-4">
               <Text className="text-muted">
-                No hay matrículas registradas
+                {historyCommand === "ESP"
+                  ? "Sin patrones especiales"
+                  : "No hay matrículas registradas"}
               </Text>
 
               {searchQuery.trim() &&
@@ -2998,6 +3034,21 @@ export default function HistoryScreen() {
                             )}
                           </Text>
                         </View>
+
+                        {/* /ESP!: motivo por el que la matrícula
+                            sale como especial. */}
+                        {specialPlateReasons.get(
+                          item.licensePlate
+                        ) && (
+                          <Text
+                            className="text-sm mt-1"
+                            style={{ color: colors.primary }}
+                          >
+                            {specialPlateReasons.get(
+                              item.licensePlate
+                            )}
+                          </Text>
+                        )}
                       </View>
                     </View>
 

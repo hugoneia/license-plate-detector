@@ -8,7 +8,10 @@ export type HistoryCommand =
   | "AC"
   | "DF"
   | "OT"
-  | "SD";
+  | "SD"
+  // /ESP! patrones especiales (lib/special-patterns.ts);
+  // quitar esta línea y la de COMMANDS para eliminarlo.
+  | "ESP";
 
 export type HistoryHomeLink = {
   licensePlate: string;
@@ -25,6 +28,7 @@ const COMMANDS: Record<string, HistoryCommand> = {
   "/DF!": "DF",
   "/OT!": "OT",
   "/SD!": "SD",
+  "/ESP!": "ESP", // /ESP!: ver lib/special-patterns.ts
 };
 
 export function setHistorySearchQuery(query: string): void {
@@ -175,6 +179,11 @@ export function filterEntriesByHistoryCommand(
 
     case "OK":
     case "HOME":
+      return [];
+
+    case "ESP":
+      // /ESP! no filtra registros sueltos: HISTORIAL ordena las
+      // matrículas especiales con lib/special-patterns.ts.
       return [];
 
     default:

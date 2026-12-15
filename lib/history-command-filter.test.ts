@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   filterParkingOkEntriesByHistoryCommand,
+  getHistoryCommand,
   homeParkingOkPlates,
   parkingOkIndicator,
   type HistoryHomeLink,
@@ -90,5 +91,13 @@ describe("indicador Parking OK / domicilio en HISTORIAL", () => {
     ).toEqual(new Set());
     expect(homeParkingOkPlates(entries, [])).toEqual(new Set());
     expect(homeParkingOkPlates([], homes)).toEqual(new Set());
+  });
+});
+
+describe("/ESP! patrones especiales", () => {
+  it("se reconoce como comando de HISTORIAL", () => {
+    expect(getHistoryCommand("/ESP!")).toBe("ESP");
+    expect(getHistoryCommand("/esp!")).toBe("ESP");
+    expect(getHistoryCommand("/ESP")).toBeNull();
   });
 });
