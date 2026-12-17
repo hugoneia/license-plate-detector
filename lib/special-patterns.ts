@@ -23,14 +23,18 @@ import { isValidGpsLocation } from "./history-command-filter";
  * 3. Muchas detecciones en un lugar muy próximo: dentro de un
  *    radio de 60 m.
  *
- * Orden reequilibrado tras probarlo en APK: la señal de 60 m
- * ahogaba a la de variedad de tipos, porque muchas matrículas
- * la superan con puntuación alta y la variedad de 3 tipos
- * puntuaba bajo. Ahora cada señal se normaliza con tope (la de
- * 60 m con el tope más bajo), las matrículas con varias
- * señales van primero y el resto se intercala por señal
- * principal (variedad, zonas, cercanía), para que la
- * diversidad de tipos se vea arriba y no enterrada.
+ * Orden tras probarlo en APK dos veces: la señal de 60 m
+ * seguía copando las primeras pantallas, porque el bloque de
+ * matrículas con varias señales iba entero primero y casi
+ * todas incluían cercanía. Ahora la lista rota de forma
+ * estricta distancia -> tipos -> cercanía desde la primera
+ * fila, cada señal ordenada por su propia fuerza y sin
+ * repetir matrícula: en las primeras pantallas se ven las
+ * tres clases mezcladas sí o sí. Además los umbrales de
+ * distancia y variedad se bajaron para los datos reales:
+ * dispersión desde 1 km entre zonas confirmadas (o 3 zonas
+ * repartidas en 700 m) y variedad con 3 tipos en 4
+ * detecciones ya entra.
  *
  * No se usa la hora del día ni "saltos imposibles": el usuario
  * duplica registros y edita hora y coordenadas a mano, así que
@@ -45,16 +49,20 @@ import { isValidGpsLocation } from "./history-command-filter";
 
 // Una zona agrupa detecciones a menos de este radio de la
 // primera detección de la zona.
-export const SPECIAL_ZONE_RADIUS_M = 500;
+export const SPECIAL_ZONE_RADIUS_M = 400;
 // Una zona lejana solo cuenta con al menos estas detecciones.
 export const SPECIAL_MIN_DETECTIONS_PER_ZONE = 2;
 // Distancia mínima entre zonas para contar como sitios muy
 // diferentes.
-export const SPECIAL_MIN_ZONE_DISTANCE_KM = 2;
+export const SPECIAL_MIN_ZONE_DISTANCE_KM = 1;
+// Dispersión sin una distancia enorme: varias zonas
+// confirmadas repartidas por una zona amplia también cuentan.
+export const SPECIAL_MIN_ZONES_FOR_DISPERSION = 3;
+export const SPECIAL_MIN_DISPERSION_KM = 0.7;
 // Variedad: tipos de estacionamiento distintos y detecciones
 // mínimas para que la variedad sea un patrón y no casualidad.
 export const SPECIAL_MIN_PARKING_TYPES = 3;
-export const SPECIAL_MIN_DETECTIONS_FOR_VARIETY = 5;
+export const SPECIAL_MIN_DETECTIONS_FOR_VARIETY = 4;
 // Lugar muy próximo: detecciones dentro de este radio.
 export const SPECIAL_CLOSE_RADIUS_M = 60;
 export const SPECIAL_MIN_CLOSE_DETECTIONS = 6;
@@ -86,8 +94,10 @@ export type SpecialPlate = {
   maxZoneDistanceKm: number;
   parkingTypeCodes: string[];
   maxDetectionsWithinCloseRadius: number;
-  /** Señales superadas, para intercalar la lista por señal. */
+  /** Señales superadas, para rotar la lista por señal. */
   signals: { farApart: boolean; varied: boolean; closeCluster: boolean };
+  /** Fuerza normalizada de cada señal; ordena dentro de su clase. */
+  signalScores: { farApart: number; varied: number; closeCluster: number };
 };
 
 type Point = { x: number; y: number; latitude: number; longitude: number };
@@ -212,10 +222,10 @@ function formatKm(km: number): string {
 }
 
 /**
- * Matrículas especiales: primero las de varias señales por
- * puntuación combinada y después las de una sola señal
- * intercaladas variedad/zonas/cercanía (desempate: más
- * detecciones, más reciente, matrícula). Solo
+ * Matrículas especiales en rotación estricta distancia ->
+ * tipos -> cercanía, cada clase por la fuerza de su señal
+ * (desempate: más señales, puntuación, detecciones, más
+ * reciente, matrícula). Solo
  * entra una matrícula si al menos una señal supera su umbral;
  * el motivo dice en claro qué señales la han metido.
  */
@@ -239,7 +249,10 @@ export function rankSpecialPlates(
     );
 
     const isFarApart =
-      zones >= 2 && maxDistanceKm >= SPECIAL_MIN_ZONE_DISTANCE_KM;
+      (zones >= 2 &&
+        maxDistanceKm >= SPECIAL_MIN_ZONE_DISTANCE_KM) ||
+      (zones >= SPECIAL_MIN_ZONES_FOR_DISPERSION &&
+        maxDistanceKm >= SPECIAL_MIN_DISPERSION_KM);
     const isVaried =
       parkingTypeCodes.length >= SPECIAL_MIN_PARKING_TYPES &&
       detections >= SPECIAL_MIN_DETECTIONS_FOR_VARIETY;
@@ -353,51 +366,79 @@ export function rankSpecialPlates(
         varied: isVaried,
         closeCluster: isCloseCluster,
       },
+      signalScores: {
+        farApart: farNorm,
+        varied: varietyNorm,
+        closeCluster: closeNorm,
+      },
     });
   }
 
-  const byScore = (a: SpecialPlate, b: SpecialPlate) =>
+  const signalCount = (plate: SpecialPlate) =>
+    Number(plate.signals.farApart) +
+    Number(plate.signals.varied) +
+    Number(plate.signals.closeCluster);
+  const tieBreak = (a: SpecialPlate, b: SpecialPlate) =>
+    signalCount(b) - signalCount(a) ||
     b.score - a.score ||
     b.detections - a.detections ||
     b.group.lastSeen - a.group.lastSeen ||
     a.group.licensePlate.localeCompare(b.group.licensePlate);
 
-  // Primero las que superan varias señales a la vez. Después,
-  // las de una sola señal intercaladas por señal en orden
-  // variedad -> zonas -> cercanía, cada grupo ordenado por su
-  // puntuación: así la diversidad de tipos aparece arriba
-  // aunque haya decenas de matrículas con muchas detecciones
-  // agrupadas en 60 m, que era lo que dominaba la lista.
-  const signalCount = (plate: SpecialPlate) =>
-    Number(plate.signals.farApart) +
-    Number(plate.signals.varied) +
-    Number(plate.signals.closeCluster);
-  const multiSignal = ranked
-    .filter((plate) => signalCount(plate) >= 2)
-    .sort(byScore);
-  const singleSignalBuckets = [
-    ranked.filter(
-      (plate) => signalCount(plate) === 1 && plate.signals.varied
-    ),
-    ranked.filter(
-      (plate) => signalCount(plate) === 1 && plate.signals.farApart
-    ),
-    ranked.filter(
-      (plate) =>
-        signalCount(plate) === 1 && plate.signals.closeCluster
-    ),
-  ].map((bucket) => bucket.sort(byScore));
+  // Rotación estricta distancia -> tipos -> cercanía desde la
+  // primera fila. Cada clase se ordena por la fuerza de su
+  // propia señal y una matrícula solo aparece una vez, en el
+  // primer turno que la reclame; si ya salió, su clase pasa a
+  // la siguiente. Así las primeras pantallas mezclan las tres
+  // clases aunque haya decenas de matrículas agrupadas en
+  // 60 m, que era lo que copaba la lista con datos reales.
+  const buckets = [
+    ranked
+      .filter((plate) => plate.signals.farApart)
+      .sort(
+        (a, b) =>
+          b.signalScores.farApart - a.signalScores.farApart ||
+          tieBreak(a, b)
+      ),
+    ranked
+      .filter((plate) => plate.signals.varied)
+      .sort(
+        (a, b) =>
+          b.signalScores.varied - a.signalScores.varied ||
+          tieBreak(a, b)
+      ),
+    ranked
+      .filter((plate) => plate.signals.closeCluster)
+      .sort(
+        (a, b) =>
+          b.signalScores.closeCluster - a.signalScores.closeCluster ||
+          tieBreak(a, b)
+      ),
+  ];
 
-  const interleaved: SpecialPlate[] = [...multiSignal];
-  const longestBucket = Math.max(
-    0,
-    ...singleSignalBuckets.map((bucket) => bucket.length)
-  );
-  for (let index = 0; index < longestBucket; index += 1) {
-    for (const bucket of singleSignalBuckets) {
-      if (index < bucket.length) {
-        interleaved.push(bucket[index]);
+  const interleaved: SpecialPlate[] = [];
+  const emitted = new Set<SpecialPlate>();
+  const cursors = buckets.map(() => 0);
+  while (interleaved.length < ranked.length) {
+    let progressed = false;
+    for (let bucketIndex = 0; bucketIndex < buckets.length; bucketIndex += 1) {
+      const bucket = buckets[bucketIndex];
+      while (
+        cursors[bucketIndex] < bucket.length &&
+        emitted.has(bucket[cursors[bucketIndex]])
+      ) {
+        cursors[bucketIndex] += 1;
       }
+      if (cursors[bucketIndex] < bucket.length) {
+        const plate = bucket[cursors[bucketIndex]];
+        cursors[bucketIndex] += 1;
+        emitted.add(plate);
+        interleaved.push(plate);
+        progressed = true;
+      }
+    }
+    if (!progressed) {
+      break;
     }
   }
   return interleaved;

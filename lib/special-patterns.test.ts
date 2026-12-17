@@ -170,7 +170,7 @@ describe("rankSpecialPlates (/ESP!)", () => {
     expect(ranked[0].reason).toBe("Tipos: PM/DF/AC/OT · 6 detecciones");
   });
 
-  it("varias señales primero y luego intercala variedad antes que cercanía", () => {
+  it("rotación distancia/tipos/cercanía sin repetir la combinada", () => {
     // Combinada: dos zonas lejanas confirmadas, tres tipos y
     // seis detecciones en 60 m en la primera zona.
     const combined = group("1111MMM", [
@@ -296,5 +296,103 @@ describe("rankSpecialPlates (/ESP!)", () => {
 
     expect(varied?.score).toBeGreaterThan(close?.score ?? 0);
     expect(ranked[0].group.licensePlate).toBe("5000GGG");
+  });
+
+  it("las primeras pantallas mezclan las tres clases aunque la cercanía sea legión", () => {
+    // Caso real del usuario: decenas de matrículas agrupadas
+    // en 60 m no deben copar el principio de la lista.
+    const closePlates = Array.from({ length: 30 }, (_, i) => {
+      const plate = `6${String(i).padStart(3, "0")}CCC`;
+      return group(
+        plate,
+        Array.from({ length: 15 }, (_, index) =>
+          entry(plate, (index % 4) * 0.0001)
+        )
+      );
+    });
+    const farPlates = Array.from({ length: 5 }, (_, i) => {
+      const plate = `7${String(i).padStart(3, "0")}DDD`;
+      return group(plate, [
+        entry(plate, 0),
+        entry(plate, 0.0002),
+        entry(plate, 0.05),
+        entry(plate, 0.0502),
+      ]);
+    });
+    const variedPlates = Array.from({ length: 5 }, (_, i) => {
+      const plate = `8${String(i).padStart(3, "0")}FFF`;
+      const types: ParkingLocation[] = [
+        "parking_movilidad",
+        "doble_fila",
+        "acera",
+        "otro_tipo",
+      ];
+      return group(
+        plate,
+        types.map((type, index) => entry(plate, index * 0.001, type))
+      );
+    });
+
+    const ranked = rankSpecialPlates([
+      ...closePlates,
+      ...farPlates,
+      ...variedPlates,
+    ]);
+    const firstNine = ranked.slice(0, 9);
+
+    expect(firstNine.filter((p) => p.reason.startsWith("Zonas:"))).toHaveLength(3);
+    expect(firstNine.filter((p) => p.reason.startsWith("Tipos:"))).toHaveLength(3);
+    expect(
+      firstNine.filter((p) => p.reason.startsWith("Cercanía:"))
+    ).toHaveLength(3);
+    // Sin duplicados y sin perder ninguna matrícula.
+    expect(new Set(ranked.map((p) => p.group.licensePlate)).size).toBe(
+      ranked.length
+    );
+    expect(ranked).toHaveLength(40);
+  });
+
+  it("dispersión realista: 1 km entre zonas o 3 zonas en 700 m ya entra", () => {
+    // Dos zonas confirmadas a unos 1,2 km.
+    const farKm = group("1111RRR", [
+      entry("1111RRR", 0),
+      entry("1111RRR", 0.0002),
+      entry("1111RRR", 0.011),
+      entry("1111RRR", 0.0112),
+    ]);
+    // Tres zonas confirmadas repartidas en unos 800 m, como los
+    // puntos dispersos de las capturas del usuario.
+    const dispersed = group("2222SSS", [
+      entry("2222SSS", 0),
+      entry("2222SSS", 0.0002),
+      entry("2222SSS", 0.0036),
+      entry("2222SSS", 0.0038),
+      entry("2222SSS", 0.0072),
+      entry("2222SSS", 0.0074),
+    ]);
+
+    const ranked = rankSpecialPlates([farKm, dispersed]);
+
+    expect(ranked.map((p) => p.group.licensePlate).sort()).toEqual([
+      "1111RRR",
+      "2222SSS",
+    ]);
+    expect(
+      ranked.find((p) => p.group.licensePlate === "2222SSS")?.reason
+    ).toContain("Zonas: 3");
+  });
+
+  it("variedad con 3 tipos en 4 detecciones ya entra", () => {
+    const varied = group("3333TTT", [
+      entry("3333TTT", 0, "parking_movilidad"),
+      entry("3333TTT", 0.001, "doble_fila"),
+      entry("3333TTT", 0.002, "acera"),
+      entry("3333TTT", 0.003, "acera"),
+    ]);
+
+    const ranked = rankSpecialPlates([varied]);
+
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0].reason).toContain("Tipos: PM/DF/AC");
   });
 });
