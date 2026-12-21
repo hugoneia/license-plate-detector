@@ -48,6 +48,7 @@ import {
   normalizePlateCompact,
 } from "@/lib/license-plate";
 import { GPSEditorModal } from "@/components/gps-editor-modal";
+import { mapPayloadSignature } from "@/lib/map-payload-signature";
 import { usePlateAnonymization } from "@/lib/plate-anonymization-context";
 import {
   loadParkingOkEntries,
@@ -145,6 +146,13 @@ const MAP_HTML = `
       animation: gps-current-location-pulse 1.8s ease-out infinite;
     }
 
+    /* Sin foco o en segundo plano el halo deja de animarse: una
+       animacion infinita sobre la superficie del WebView mantiene
+       la GPU despierta aunque el mapa no se este mirando. */
+    .gps-halo-paused .gps-current-location-halo {
+      animation-play-state: paused;
+    }
+
     @keyframes gps-current-location-pulse {
       0% {
         transform: scale(0.45);
@@ -192,10 +200,10 @@ const MAP_HTML = `
 
       // CartoDB claro/oscuro
       const lightTileUrl =
-        'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png?key=${cartoApiKey}';
+        'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png?key=${cartoApiKey}';
 
       const darkTileUrl =
-        'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?key=${cartoApiKey}';
+        'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png?key=${cartoApiKey}';
 
       let isMapDarkMode = false;
 
@@ -203,7 +211,12 @@ const MAP_HTML = `
         lightTileUrl,
         {
           attribution: '&copy; OpenStreetMap &copy; CartoDB',
-          maxZoom: 19
+          maxZoom: 19,
+          // Sin teselas retina y con una sola fila de margen:
+          // menos pixeles y memoria GPU por tesela retenida. Las
+          // teselas se ven algo menos nitidas, nada mas cambia.
+          detectRetina: false,
+          keepBuffer: 1
         }
       );
 
@@ -342,12 +355,6 @@ const MAP_HTML = `
         });
       };
 
-      // Pane para zonas de exclusión, por debajo de los puntos.
-      const exclusionZonesPane =
-        map.createPane("exclusionZonesPane");
-
-      exclusionZonesPane.style.zIndex = "350";
-
       // Capa exclusiva para la posición GPS actual.
       // Se mantiene por encima de marcadores, agrupaciones y zonas.
       const currentLocationPane =
@@ -475,7 +482,18 @@ const MAP_HTML = `
         drawCurrentLocationMarker();
       };
 
-      // Renderer canvas solo para marcadores y zonas: con miles de
+      window.setGpsHaloPaused = function(paused) {
+        document.documentElement.classList.toggle(
+          'gps-halo-paused',
+          !!paused
+        );
+      };
+
+      document.addEventListener('visibilitychange', function() {
+        window.setGpsHaloPaused(document.hidden);
+      });
+
+      // Renderer canvas unico para marcadores y zonas: con miles de
       // circleMarker el SVG crea un nodo DOM por punto y el mapa se
       // arrastra; en canvas es un solo lienzo. NO se usa
       // preferCanvas global porque el halo GPS de arriba es un
@@ -491,11 +509,6 @@ const MAP_HTML = `
       const markerCanvasRenderer = L.canvas({
         padding: 0.1,
         tolerance: 8
-      });
-
-      const exclusionZonesCanvasRenderer = L.canvas({
-        pane: "exclusionZonesPane",
-        padding: 0.1
       });
 
       // Grupo para zonas de exclusión
@@ -520,8 +533,11 @@ const MAP_HTML = `
             [zone.latitude, zone.longitude],
             {
               radius: zone.radiusMeters,
-              pane: "exclusionZonesPane",
-              renderer: exclusionZonesCanvasRenderer,
+              // Mismo canvas que los marcadores: un solo lienzo a
+              // pantalla completa en vez de dos. Las zonas se
+              // dibujan antes y se mandan al fondo del canvas
+              // para quedar por debajo de los puntos.
+              renderer: markerCanvasRenderer,
               color: '#ff0000',
               weight: 2,
               opacity: 0.5,
@@ -540,6 +556,9 @@ const MAP_HTML = `
           );
 
           exclusionZonesLayer.addLayer(circle);
+          if (circle.bringToBack) {
+            circle.bringToBack();
+          }
         });
       };
 
@@ -714,9 +733,9 @@ export default function PlateMapScreen() {
   const [searchPlate, setSearchPlate] = useState("");
   const [isValidPlate, setIsValidPlate] = useState(false);
 
-  const [allEntries, setAllEntries] = useState<
-    LicensePlateEntry[]
-  >([]);
+  // Sin copia en estado: plates del contexto ya es la lista; antes
+  // se guardaba otra referencia en un useState propio.
+  const allEntries = plates;
 
   const [filteredEntries, setFilteredEntries] = useState<
     LicensePlateEntry[]
@@ -761,13 +780,30 @@ export default function PlateMapScreen() {
   const [mapLoading, setMapLoading] =
     useState(true);
 
-  const [currentGpsLocation, setCurrentGpsLocation] =
-    useState<{ latitude: number; longitude: number } | null>(null);
+  // El WebView solo existe con la pantalla enfocada: al salir se
+  // desmonta y su superficie grafica se destruye en vez de convivir
+  // con Camara/Historial durante la transicion. Al volver se crea
+  // de nuevo y recarga, como al entrar la primera vez.
+  const [isMapFocused, setIsMapFocused] = useState(false);
+  // Generacion del WebView: cambiarla lo recrea limpio si su
+  // proceso renderizador muere.
+  const [webViewGeneration, setWebViewGeneration] = useState(0);
+  const [webViewFailed, setWebViewFailed] = useState(false);
 
   const [filteredSuggestions, setFilteredSuggestions] =
     useState<string[]>([]);
 
   const webViewRef = useRef<WebView>(null);
+  // Espejos en referencia para inyectar GPS sin re-renderizar toda
+  // la pantalla cada 3 segundos: la posicion vive en una referencia
+  // y se manda directa al WebView.
+  const webViewReadyRef = useRef(false);
+  const mapReadyRef = useRef(false);
+  const currentGpsLocationRef = useRef<{
+    latitude: number;
+    longitude: number;
+  } | null>(null);
+  const renderCrashTimesRef = useRef<number[]>([]);
   // Firma del último payload inyectado: si los datos no cambian no
   // se reinyectan miles de marcadores (loadMapData toca varios
   // estados seguidos y cada uno disparaba una inyección completa).
@@ -852,6 +888,94 @@ export default function PlateMapScreen() {
   const { addAlert } = useAlertActions();
   const { showDialog } = useAppDialogActions();
   const insets = useSafeAreaInsets();
+
+  const injectCurrentGpsLocation = useCallback(() => {
+    if (
+      !webViewReadyRef.current ||
+      !mapReadyRef.current ||
+      !webViewRef.current
+    ) {
+      return;
+    }
+
+    const location = currentGpsLocationRef.current
+      ? JSON.stringify(currentGpsLocationRef.current)
+      : "null";
+
+    webViewRef.current.injectJavaScript(
+      `if (window.setCurrentLocation) {
+        window.setCurrentLocation(${location});
+      }
+      true;`
+    );
+  }, []);
+
+  const updateCurrentGpsLocation = useCallback(
+    (
+      location: { latitude: number; longitude: number } | null
+    ) => {
+      currentGpsLocationRef.current = location;
+      injectCurrentGpsLocation();
+    },
+    [injectCurrentGpsLocation]
+  );
+
+  const setGpsHaloPaused = useCallback((paused: boolean) => {
+    if (!webViewReadyRef.current || !webViewRef.current) {
+      return;
+    }
+
+    webViewRef.current.injectJavaScript(
+      `if (window.setGpsHaloPaused) {
+        window.setGpsHaloPaused(${paused});
+      }
+      true;`
+    );
+  }, []);
+
+  // Deja el mapa como recien creado: el siguiente WebView tiene que
+  // reinyectar datos y preferencias aunque en RN no hayan cambiado.
+  const resetWebViewState = useCallback(() => {
+    webViewReadyRef.current = false;
+    mapReadyRef.current = false;
+    setWebViewReady(false);
+    setMapReady(false);
+    lastInjectedSignatureRef.current = null;
+    paintedSignatureRef.current = null;
+    lastSentClusteringRef.current = true;
+    lastSentDarkModeRef.current = false;
+    firstPaintDoneRef.current = false;
+    setMapLoading(true);
+  }, []);
+
+  // Si el proceso renderizador del WebView muere (memoria/GPU), se
+  // recrea el mapa limpio en vez de quedarse a medias. Tope de 3
+  // recreaciones por minuto para no entrar en bucle si muere al
+  // instante; salir y volver a entrar reintenta.
+  const handleWebViewRenderGone = useCallback(() => {
+    const now = Date.now();
+    renderCrashTimesRef.current = [
+      ...renderCrashTimesRef.current.filter(
+        (time) => now - time < 60000
+      ),
+      now,
+    ];
+
+    resetWebViewState();
+
+    if (renderCrashTimesRef.current.length > 3) {
+      setWebViewFailed(true);
+      setMapLoading(false);
+      addAlert(
+        "El mapa no pudo cargarse. Sal y vuelve a entrar para reintentarlo",
+        "error",
+        4000
+      );
+      return;
+    }
+
+    setWebViewGeneration((value) => value + 1);
+  }, [addAlert, resetWebViewState]);
 
   useEffect(() => {
     const loadHistoryDateFilterState = async () => {
@@ -957,26 +1081,14 @@ export default function PlateMapScreen() {
     isMapDarkMode,
   ]);
 
+  // Al quedar listo un WebView nuevo se le manda la ultima posicion
+  // conocida; las siguientes van directas por referencia, sin
+  // estado ni re-render de la pantalla.
   useEffect(() => {
-    if (!webViewReady || !mapReady || !webViewRef.current) {
-      return;
+    if (webViewReady && mapReady) {
+      injectCurrentGpsLocation();
     }
-
-    const location = currentGpsLocation
-      ? JSON.stringify(currentGpsLocation)
-      : "null";
-
-    webViewRef.current.injectJavaScript(
-      `if (window.setCurrentLocation) {
-        window.setCurrentLocation(${location});
-      }
-      true;`
-    );
-  }, [
-    currentGpsLocation,
-    webViewReady,
-    mapReady,
-  ]);
+  }, [webViewReady, mapReady, injectCurrentGpsLocation]);
 
   const handleToggleMapClustering = useCallback(async () => {
     const nextValue = !isMapClusteringEnabled;
@@ -1196,7 +1308,6 @@ export default function PlateMapScreen() {
         // enabled, so the map must not read encrypted AsyncStorage directly.
         const entries: LicensePlateEntry[] = plates;
 
-        setAllEntries(entries);
 
         // Cargas independientes en paralelo: en serie, cada espera
         // (zonas, Parking OK, domicilios, filtro) retrasaba el
@@ -1392,6 +1503,22 @@ export default function PlateMapScreen() {
     }, [loadMapData])
   );
 
+  // Montar el WebView solo con foco y desmontarlo al salir, dejando
+  // un fondo neutro durante la transicion.
+  useFocusEffect(
+    useCallback(() => {
+      renderCrashTimesRef.current = [];
+      setWebViewFailed(false);
+      setIsMapFocused(true);
+
+      return () => {
+        setIsMapFocused(false);
+        currentGpsLocationRef.current = null;
+        resetWebViewState();
+      };
+    }, [resetWebViewState])
+  );
+
   // Posición actual del dispositivo:
   // - No solicita permisos automáticamente.
   // - No centra ni cambia el zoom del mapa.
@@ -1445,7 +1572,7 @@ export default function PlateMapScreen() {
             permission.status !== "granted" ||
             !servicesEnabled
           ) {
-            setCurrentGpsLocation(null);
+            updateCurrentGpsLocation(null);
             return;
           }
 
@@ -1458,7 +1585,7 @@ export default function PlateMapScreen() {
             return;
           }
 
-          setCurrentGpsLocation({
+          updateCurrentGpsLocation({
             latitude: position.coords.latitude,
             longitude: position.coords.longitude,
           });
@@ -1475,7 +1602,7 @@ export default function PlateMapScreen() {
                   return;
                 }
 
-                setCurrentGpsLocation({
+                updateCurrentGpsLocation({
                   latitude: updatedPosition.coords.latitude,
                   longitude: updatedPosition.coords.longitude,
                 });
@@ -1498,7 +1625,7 @@ export default function PlateMapScreen() {
               error
             );
 
-            setCurrentGpsLocation(null);
+            updateCurrentGpsLocation(null);
           }
         }
       };
@@ -1506,18 +1633,20 @@ export default function PlateMapScreen() {
       const appStateSubscription =
         AppState.addEventListener("change", (nextState) => {
           if (nextState === "active") {
+            setGpsHaloPaused(false);
             if (!isAppActive) {
               isAppActive = true;
               startLocationTracking();
             }
           } else {
+            setGpsHaloPaused(true);
             isAppActive = false;
 
             // Invalida cualquier petición GPS pendiente.
             trackingGeneration++;
 
             stopWatching();
-            setCurrentGpsLocation(null);
+            updateCurrentGpsLocation(null);
           }
         });
 
@@ -1531,9 +1660,9 @@ export default function PlateMapScreen() {
 
         stopWatching();
         appStateSubscription.remove();
-        setCurrentGpsLocation(null);
+        updateCurrentGpsLocation(null);
       };
-    }, [])
+    }, [updateCurrentGpsLocation, setGpsHaloPaused])
   );
 
   const getParkingOkMapEntries = useCallback(
@@ -1890,7 +2019,8 @@ export default function PlateMapScreen() {
       zonesJson,
       boundsJson,
       markerCount: rows.length,
-      signature: rowsJson + "|" + zonesJson,
+      // Firma corta (hash), no el JSON completo retenido.
+      signature: mapPayloadSignature(rowsJson, zonesJson, rows.length),
     };
   }, [dataToSend, exclusionZonesConfig]);
 
@@ -2421,8 +2551,11 @@ export default function PlateMapScreen() {
           position: "relative",
         }}
       >
-        {/* WebView */}
+        {/* WebView solo con foco; sin foco, fondo neutro y la
+            superficie grafica del WebView destruida. */}
+        {isMapFocused && !webViewFailed ? (
         <WebView
+          key={webViewGeneration}
           ref={webViewRef}
         source={{
           html: MAP_HTML,
@@ -2440,23 +2573,20 @@ export default function PlateMapScreen() {
         // la GPU y puede corromper texturas (letras/iconos) bajo
         // carga; el WebView ya compone por hardware por su cuenta.
         onLoadStart={() => {
-          setWebViewReady(false);
-          setMapReady(false);
-          // WebView nuevo = mapa vacío: hay que reinyectar datos y
+          // WebView nuevo = mapa vacio: hay que reinyectar datos y
           // reenviar preferencias aunque no hayan cambiado en RN.
-          lastInjectedSignatureRef.current = null;
-          paintedSignatureRef.current = null;
-          lastSentClusteringRef.current = true;
-          lastSentDarkModeRef.current = false;
-          firstPaintDoneRef.current = false;
-          setMapLoading(true);
+          resetWebViewState();
         }}
         onLoad={() => {
+          webViewReadyRef.current = true;
           setWebViewReady(true);
         }}
         onLoadEnd={() => {
+          webViewReadyRef.current = true;
           setWebViewReady(true);
         }}
+        onRenderProcessGone={handleWebViewRenderGone}
+        onContentProcessDidTerminate={handleWebViewRenderGone}
         onError={() => {
           if (!mapNetworkErrorShownRef.current) {
             mapNetworkErrorShownRef.current = true;
@@ -2524,6 +2654,7 @@ export default function PlateMapScreen() {
             } else if (
               data.type === "map-ready"
             ) {
+              mapReadyRef.current = true;
               setMapReady(true);
             } else if (
               data.type === "map-loaded" ||
@@ -2552,10 +2683,18 @@ export default function PlateMapScreen() {
           }
         }}
         />
+        ) : (
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: colors.background,
+            }}
+          />
+        )}
 
         {/* Overlay de carga hasta que el WebView confirma el
             pintado de los marcadores. */}
-        {mapLoading && (
+        {mapLoading && isMapFocused && !webViewFailed && (
           <View
             style={{
               position: "absolute",
