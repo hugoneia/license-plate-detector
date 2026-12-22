@@ -836,6 +836,13 @@ export default function PlateMapScreen() {
     useState(0);
 
   const lastAppliedFitBoundsRequestRef = useRef(0);
+  // Un WebView recien creado arranca en vista global: su primera
+  // inyeccion con datos encuadra siempre, aunque la peticion de
+  // encuadre ya constara aplicada en el WebView anterior (al
+  // volver a la pantalla o tras recrearlo si el renderizador
+  // muere). Se apaga al encuadrar y las inyecciones siguientes
+  // no pisan el zoom del usuario.
+  const webViewNeedsInitialFitRef = useRef(true);
 
   // Red de seguridad: si el WebView no confirma (sin red para el
   // CDN de Leaflet, error JS), el overlay no debe quedarse fijo.
@@ -945,6 +952,7 @@ export default function PlateMapScreen() {
     lastSentClusteringRef.current = true;
     lastSentDarkModeRef.current = false;
     firstPaintDoneRef.current = false;
+    webViewNeedsInitialFitRef.current = true;
     setMapLoading(true);
   }, []);
 
@@ -2035,7 +2043,8 @@ export default function PlateMapScreen() {
 
     const fitBounds =
       fitBoundsRequest >
-      lastAppliedFitBoundsRequestRef.current;
+        lastAppliedFitBoundsRequestRef.current ||
+      webViewNeedsInitialFitRef.current;
 
     // Sin cambios de datos no se reinyecta nada: loadMapData toca
     // varios estados seguidos y antes cada uno reenviaba los miles
@@ -2056,6 +2065,9 @@ export default function PlateMapScreen() {
       if (fitBounds) {
         lastAppliedFitBoundsRequestRef.current =
           fitBoundsRequest;
+        if (mapPayload.boundsJson !== "null") {
+          webViewNeedsInitialFitRef.current = false;
+        }
 
         webViewRef.current.injectJavaScript(
           `if (window.fitMapBounds) {
@@ -2071,6 +2083,9 @@ export default function PlateMapScreen() {
     if (fitBounds) {
       lastAppliedFitBoundsRequestRef.current =
         fitBoundsRequest;
+      if (mapPayload.boundsJson !== "null") {
+        webViewNeedsInitialFitRef.current = false;
+      }
     }
 
     lastInjectedSignatureRef.current = mapPayload.signature;
