@@ -2583,10 +2583,12 @@ export default function PlateMapScreen() {
         javaScriptEnabled={true}
         domStorageEnabled={true}
         startInLoadingState={false}
-        // Sin androidLayerType="hardware": forzar una capa hardware
-        // para todo el WebView (tiles + canvas + clusters) presiona
-        // la GPU y puede corromper texturas (letras/iconos) bajo
-        // carga; el WebView ya compone por hardware por su cuenta.
+        // Fase 6 diagnostica (A/B): la corrupcion de glifos volvio
+        // en dispositivo tras las fases 1 a 5, asi que este
+        // WebView dibuja por software para aislar la ruta
+        // GPU/compositor. Si el mapa va lento o sigue igual, se
+        // revierte esta unica prop y se pasa a viewport/carga.
+        androidLayerType="software"
         onLoadStart={() => {
           // WebView nuevo = mapa vacio: hay que reinyectar datos y
           // reenviar preferencias aunque no hayan cambiado en RN.

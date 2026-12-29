@@ -2796,7 +2796,7 @@ export default function HistoryScreen() {
     }
 
     return (
-      <ScreenContainer className="flex-1 p-4">
+      <ScreenContainer className="flex-1 px-4 pt-4 pb-0">
         <View className="flex-1 gap-4">
           {/* Encabezado */}
           <View className="gap-2">
@@ -3289,8 +3289,11 @@ export default function HistoryScreen() {
               contentContainerStyle={{
                 // Carril reservado a la derecha para la barra de
                 // scroll arrastrable, sin tapar el tipo de
-                // estacionamiento ni el indicador ⦾/⦿.
+                // estacionamiento ni el indicador ⦾/⦿. El listado
+                // llega hasta el tabBar (sin franja de fondo) y
+                // solo deja un respiro tras la ultima tarjeta.
                 paddingRight: 16,
+                paddingBottom: 8,
               }}
             />
             {historyScrollbar.scrollbar}
