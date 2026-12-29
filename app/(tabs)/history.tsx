@@ -79,6 +79,15 @@ import {
 // /ESP! patrones especiales: módulo aislado, borrar este import
 // y los bloques marcados "/ESP!" para eliminar el comando.
 import { rankSpecialPlates } from "@/lib/special-patterns";
+import {
+  cancelExternalHistoryReturn,
+  clearExternalHistoryFilter,
+  consumePendingExternalHistoryRequest,
+  getActiveExternalHistoryPlate,
+  hasPendingExternalHistoryRequest,
+  setExternalHistoryBackBlocked,
+  subscribeExternalHistoryRequest,
+} from "@/lib/external-history-request";
 import { useAlertActions } from "@/hooks/use-alerts";
 import { useAppDialogActions } from "@/hooks/use-app-dialog";
 import { useColors } from "@/hooks/use-colors";
@@ -291,6 +300,13 @@ export default function HistoryScreen() {
 
   const updateSearchQuery = useCallback((value: string) => {
     const normalized = searchAutocomplete.apply(value.toUpperCase());
+
+    // Editar o borrar el buscador convierte el filtro externo
+    // (llegado desde OCR) en búsqueda normal y cancela el retorno
+    // especial a OCR. Aplicar la petición externa no pasa por aquí.
+    if (normalized !== getActiveExternalHistoryPlate()) {
+      clearExternalHistoryFilter();
+    }
 
     if (normalized.trim() === "/HELP!") {
       searchAutocomplete.reset();
@@ -640,15 +656,34 @@ export default function HistoryScreen() {
       focusInteractionRef.current =
         blurSearchAfterNavigation;
 
-      // Solo persisten los comandos reconocidos.
-      // Las búsquedas normales se limpian como antes al recuperar el foco.
-      if (!getHistoryCommand()) {
+      // Solo persisten los comandos reconocidos y el filtro externo
+      // llegado desde OCR. Las búsquedas normales se limpian como
+      // antes al recuperar el foco. Si hay una petición externa aún
+      // sin aplicar, tampoco se limpia: la aplica el efecto de abajo.
+      const activeExternalPlate = getActiveExternalHistoryPlate();
+      if (
+        !getHistoryCommand() &&
+        !hasPendingExternalHistoryRequest() &&
+        getHistorySearchQuery() !== activeExternalPlate
+      ) {
         updateSearchQuery("");
       }
 
       const loadHistoryDateFilter = async () => {
         try {
           const stored = await loadHistoryDateFilterRaw();
+
+          // Una petición externa desde OCR manda sobre el filtro de
+          // fechas: si llegó mientras se leía el guardado, no se
+          // restaura encima del HISTORIAL filtrado por matrícula.
+          if (
+            hasPendingExternalHistoryRequest() ||
+            getActiveExternalHistoryPlate() !== null
+          ) {
+            setFilterStartDate(null);
+            setFilterEndDate(null);
+            return;
+          }
 
           if (!stored) {
             setFilterStartDate(null);
@@ -730,6 +765,93 @@ export default function HistoryScreen() {
       };
     }, [refreshParkingOkState])
   );
+
+  // Petición externa desde OCR (pulsar una matrícula en Registro):
+  // HISTORIAL queda filtrado por esa matrícula, en frío, en caliente,
+  // desde otra pestaña o ya en HISTORIAL. Se cierra detalle, selección,
+  // editores y comando anterior; el diálogo CSV y el PIN viven en la
+  // raíz y conservan su prioridad visual sobre este filtro. Si la
+  // matrícula no existe, la lista vacía ofrece registrarla como al
+  // buscarla a mano.
+  useEffect(() => {
+    const applyPendingExternalRequest = () => {
+      const request = consumePendingExternalHistoryRequest();
+      if (!request) return;
+
+      setSelectedPlate(null);
+      setIsSelectionMode(false);
+      setSelectedForDeletion(new Set());
+      setEditingPlateId(null);
+      setParkingEditorVisible(false);
+      setParkingEditingId(null);
+      setGpsEditorVisible(false);
+      setGpsEditingId(null);
+      setDateEditorVisible(false);
+      setDateEditingId(null);
+      setIsQuickEntryVisible(false);
+      setIsFilterModalVisible(false);
+      setShowStartDatePicker(false);
+      setShowEndDatePicker(false);
+      setFilterStartDate(null);
+      setFilterEndDate(null);
+      void clearHistoryDateFilter().catch((error) => {
+        console.error(
+          "Error al limpiar el filtro de fechas:",
+          error
+        );
+      });
+
+      searchAutocomplete.reset(request.plate);
+      setSearchQuery(request.plate);
+      setHistorySearchQuery(request.plate);
+      searchInputRef.current?.blur();
+      Keyboard.dismiss();
+    };
+
+    applyPendingExternalRequest();
+    return subscribeExternalHistoryRequest(
+      applyPendingExternalRequest
+    );
+  }, [searchAutocomplete]);
+
+  // Atrás tras llegar desde OCR: con detalle o modal abierto, atrás
+  // lo consume primero esa capa; solo sin capas el retorno mueve la
+  // tarea al fondo y revela OCR. Abrir el detalle no cancela el
+  // retorno; abrir un editor, filtro, selección o entrada rápida sí
+  // es otra acción y lo cancela.
+  const externalBackBlocked =
+    selectedPlate !== null ||
+    editingPlateId !== null ||
+    parkingEditorVisible ||
+    gpsEditorVisible ||
+    dateEditorVisible ||
+    isQuickEntryVisible ||
+    isFilterModalVisible ||
+    showStartDatePicker ||
+    showEndDatePicker ||
+    isSelectionMode ||
+    isExporting;
+  useEffect(() => {
+    setExternalHistoryBackBlocked(externalBackBlocked);
+    return () => setExternalHistoryBackBlocked(false);
+  }, [externalBackBlocked]);
+
+  const externalActionActive =
+    editingPlateId !== null ||
+    parkingEditorVisible ||
+    gpsEditorVisible ||
+    dateEditorVisible ||
+    isQuickEntryVisible ||
+    isFilterModalVisible ||
+    showStartDatePicker ||
+    showEndDatePicker ||
+    isSelectionMode ||
+    isExporting;
+  useEffect(() => {
+    if (externalActionActive) {
+      cancelExternalHistoryReturn();
+    }
+  }, [externalActionActive]);
 
   // Actualizar el indicador verde cuando cambia Parking OK,
   // incluso si HISTORIAL ya estaba montado y conservaba el foco.

@@ -16,6 +16,7 @@ import {
   Platform,
   AppState,
   BackHandler,
+  Linking,
   Modal,
   Text,
   View,
@@ -53,6 +54,14 @@ import {
   shareLogId,
   type PendingParkingOkShare,
 } from "@/lib/parking-ok-share-queue";
+import {
+  canConsumeExternalHistoryReturn,
+  consumeExternalHistoryReturn,
+  isExternalHistoryBackBlocked,
+  noteExternalHistoryPathname,
+  offerExternalHistoryUrl,
+  subscribeExternalHistoryRequest,
+} from "@/lib/external-history-request";
 import {
   SafeAreaProvider,
   initialWindowMetrics,
@@ -243,18 +252,92 @@ function RootNavigatorContent({
   pendingShareRef.current = pendingParkingShare;
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+  const externalReturnBlockedRef = useRef(false);
+  externalReturnBlockedRef.current =
+    !startupReady || !lockStatusReady || isLocked;
+
+  // Deep-link desde OCR a HISTORIAL filtrado. La petición queda en
+  // lib/external-history-request hasta que HISTORIAL la aplica, así
+  // funciona en frío y en caliente sin depender de que la pantalla
+  // esté montada. Router ya navega a /history por +native-intent;
+  // aquí solo se registra la petición y se arma el retorno. Sin
+  // matrícula en logs.
+  useEffect(() => {
+    let cancelled = false;
+    void Linking.getInitialURL()
+      .then((url) => {
+        if (!cancelled) {
+          offerExternalHistoryUrl(url);
+        }
+      })
+      .catch(() => {});
+    const subscription = Linking.addEventListener("url", ({ url }) => {
+      offerExternalHistoryUrl(url);
+    });
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    noteExternalHistoryPathname(pathname);
+    return subscribeExternalHistoryRequest(() => {
+      noteExternalHistoryPathname(pathnameRef.current);
+    });
+  }, [pathname]);
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener(
       "hardwareBackPress",
       () => {
-        const armed = shareReturnArmedRef.current;
-        if (!armed) return false;
-        if (dialogRef.current || pendingShareRef.current) {
-          // Atras lo consume el dialogo; el retorno sigue armado
-          // para cuando se resuelva.
+        if (
+          dialogRef.current ||
+          pendingShareRef.current ||
+          externalReturnBlockedRef.current ||
+          isExternalHistoryBackBlocked()
+        ) {
+          // Atras lo consume el dialogo, el CSV pendiente o el PIN;
+          // los retornos siguen armados para cuando se resuelvan.
           return false;
         }
+
+        const moveTaskToBack = (
+          ShareIntentModule as unknown as {
+            moveTaskToBack?: () => boolean;
+          } | null
+        )?.moveTaskToBack;
+        if (typeof moveTaskToBack !== "function") return false;
+
+        const moveTask = (origin: string): boolean => {
+          try {
+            console.log(
+              `[LPD][NAV-DIAG] Atras ${origin}: moveTaskToBack`
+            );
+            const moved = moveTaskToBack() === true;
+            if (!moved) {
+              console.warn(
+                "[LPD][NAV-DIAG] moveTaskToBack devolvió false; el retorno sigue armado"
+              );
+            }
+            return moved;
+          } catch (error) {
+            console.error("[LPD][NAV-DIAG] moveTaskToBack fallo", error);
+            return false;
+          }
+        };
+
+        // Llegada desde OCR sin detalle ni modal abierto (HISTORIAL
+        // marca ese bloqueo): atrás vuelve a OCR y LPD queda en
+        // Recientes con el filtro.
+        if (canConsumeExternalHistoryReturn()) {
+          if (!moveTask("desde OCR")) return false;
+          consumeExternalHistoryReturn();
+          return true;
+        }
+
+        const armed = shareReturnArmedRef.current;
+        if (!armed) return false;
         if (
           pathnameRef.current !== armed.pathname ||
           Date.now() - armed.at > 120_000
@@ -262,30 +345,12 @@ function RootNavigatorContent({
           shareReturnArmedRef.current = null;
           return false;
         }
-        const moveTaskToBack = (
-          ShareIntentModule as unknown as {
-            moveTaskToBack?: () => boolean;
-          } | null
-        )?.moveTaskToBack;
-        if (typeof moveTaskToBack !== "function") return false;
-        try {
-          console.log("[LPD][NAV-DIAG] Atras tras importar: moveTaskToBack");
-          const moved = moveTaskToBack() === true;
-          // Desarmar solo si de verdad se movió la tarea: antes se
-          // desarmaba antes de llamar y, si moveTaskToBack
-          // devolvía false, el retorno se perdía para siempre.
-          if (moved) {
-            shareReturnArmedRef.current = null;
-          } else {
-            console.warn(
-              "[LPD][NAV-DIAG] moveTaskToBack devolvió false; el retorno sigue armado"
-            );
-          }
-          return moved;
-        } catch (error) {
-          console.error("[LPD][NAV-DIAG] moveTaskToBack fallo", error);
-          return false;
-        }
+        // Desarmar solo si de verdad se movió la tarea: antes se
+        // desarmaba antes de llamar y, si moveTaskToBack
+        // devolvía false, el retorno se perdía para siempre.
+        if (!moveTask("tras importar")) return false;
+        shareReturnArmedRef.current = null;
+        return true;
       }
     );
     return () => subscription.remove();

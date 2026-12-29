@@ -63,9 +63,11 @@ export async function redirectSystemPath({
   });
   try {
     const traceResult = (reason: string, result: string | null) => {
+      // Sin query en el log: un deep-link a HISTORIAL puede llevar
+      // una matrícula como parámetro y no debe quedar en logcat.
       console.log("[LPD][NAV-DIAG] redirectSystemPath resultado", {
         reason,
-        result,
+        result: result?.split(/[?#]/)[0] ?? null,
         initial,
       });
       return result;
@@ -82,7 +84,8 @@ export async function redirectSystemPath({
       console.log("[LPD][NAV-DIAG] Clasificación de URL", {
         isGenericRootUri,
         isShareExtensionUri,
-        knownDeepLinkPath,
+        knownDeepLinkPath:
+          knownDeepLinkPath?.split(/[?#]/)[0] ?? null,
         initial,
       });
     }
