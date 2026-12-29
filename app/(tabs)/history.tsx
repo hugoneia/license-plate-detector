@@ -526,11 +526,11 @@ export default function HistoryScreen() {
         monday.setDate(
           monday.getDate() - ((monday.getDay() + 6) % 7)
         );
-        return `Semana del ${monday.toLocaleDateString("es-ES", {
+        return monday.toLocaleDateString("es-ES", {
           day: "numeric",
           month: "short",
           year: "numeric",
-        })}`;
+        });
       }
       return date.toLocaleDateString("es-ES", {
         day: "numeric",
@@ -2137,6 +2137,16 @@ export default function HistoryScreen() {
         return;
       }
 
+      // En claro se añade IS_HOME (domicilio HOME sobre Parking OK,
+      // misma regla que el indicador ⦿) para que OCR lo muestre;
+      // cifrado LOPD queda en cinco columnas, sin revelar domicilios.
+      const homePlates =
+        encryptionActive && masterPassword
+          ? null
+          : homeParkingOkPlates(
+              await loadParkingOkEntries(),
+              await loadHomeLocations()
+            );
       const csvContent = serializePlateCsv(plates, {
         quoteCoordinates: false,
         lugarCode: (entry) => getParkingType(entry.parkingLocation).code,
@@ -2144,6 +2154,12 @@ export default function HistoryScreen() {
           encryptionActive && masterPassword
             ? (plate) => encryptPlate(plate, masterPassword)
             : undefined,
+        isHomeCode: homePlates
+          ? (entry) =>
+              homePlates.has(normalizeHistoryPlate(entry.licensePlate))
+                ? "SI"
+                : "NO"
+          : undefined,
       });
       if (controller.signal.aborted) {
         return;

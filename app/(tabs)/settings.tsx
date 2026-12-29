@@ -52,6 +52,7 @@ import {
 } from "@/lib/preferences-storage";
 import { useLock } from "@/lib/lock-context";
 import { normalizePlateCompact } from "@/lib/license-plate";
+import { homeParkingOkPlates } from "@/lib/history-command-filter";
 import { getParkingType } from "@/constants/parking-types";
 import {
   clearParkingOkEntries,
@@ -777,6 +778,16 @@ export default function SettingsScreen() {
           return;
         }
 
+        // En claro se añade IS_HOME (domicilio HOME sobre Parking
+        // OK, misma regla que el indicador ⦿ de HISTORIAL) para que
+        // OCR lo muestre; cifrado LOPD queda en cinco columnas.
+        const homePlates =
+          encryptionEnabled && currentMasterPassword
+            ? null
+            : homeParkingOkPlates(
+                await loadParkingOkEntries(),
+                await loadHomeLocations()
+              );
         const csvContent = serializePlateCsv(plates, {
           quoteCoordinates: true,
           lugarCode: (entry) => getParkingType(entry.parkingLocation).code,
@@ -784,6 +795,12 @@ export default function SettingsScreen() {
             encryptionEnabled && currentMasterPassword
               ? (plate) => encryptPlate(plate, currentMasterPassword)
               : undefined,
+          isHomeCode: homePlates
+            ? (entry) =>
+                homePlates.has(normalizePlateCompact(entry.licensePlate))
+                  ? "SI"
+                  : "NO"
+            : undefined,
         });
         if (controller.signal.aborted) return;
         const shared = await shareCsvFile(

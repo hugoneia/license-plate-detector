@@ -22,9 +22,16 @@ export function serializePlateCsv<T extends PlateCsvEntry>(
     quoteCoordinates: boolean;
     lugarCode: (entry: T) => string;
     plateTransform?: (plate: string) => string;
+    /**
+     * Solo exportación principal en claro: añade IS_HOME SI/NO como
+     * sexta columna para que OCR muestre domicilio. Sin esta opción
+     * (Parking OK y exportación cifrada LOPD) el CSV queda en las
+     * cinco columnas de siempre.
+     */
+    isHomeCode?: (entry: T) => "SI" | "NO";
   }
 ): string {
-  let csvContent = "MATRÍCULA,FECHA,HORA,LATITUD/LONGITUD,LUGAR\n";
+  let csvContent = `MATRÍCULA,FECHA,HORA,LATITUD/LONGITUD,LUGAR${options.isHomeCode ? ",IS_HOME" : ""}\n`;
   for (const entry of entries) {
     const date = new Date(entry.timestamp);
     const coords = `${entry.location === "NO GPS" ? "" : entry.location?.latitude},${entry.location === "NO GPS" ? "" : entry.location?.longitude}`;
@@ -37,7 +44,7 @@ export function serializePlateCsv<T extends PlateCsvEntry>(
     const plate = options.plateTransform
       ? options.plateTransform(entry.licensePlate)
       : entry.licensePlate;
-    csvContent += `${plate},${formatDateEs(date)},${formatTimeEs(date)},${locationStr},${options.lugarCode(entry)}\n`;
+    csvContent += `${plate},${formatDateEs(date)},${formatTimeEs(date)},${locationStr},${options.lugarCode(entry)}${options.isHomeCode ? `,${options.isHomeCode(entry)}` : ""}\n`;
   }
   return csvContent;
 }

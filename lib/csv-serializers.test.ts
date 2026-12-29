@@ -43,6 +43,38 @@ describe("serializePlateCsv (salida byte a byte)", () => {
         `1234BCD,${dateStr},${timeStr},40.4168,-3.7038,PM\n`
     );
   });
+  it("con IS_HOME (principal en claro): sexta columna SI/NO, comillas y sin comillas", () => {
+    expect(
+      serializePlateCsv([withGps, noGps], {
+        quoteCoordinates: true,
+        lugarCode: () => "PM",
+        isHomeCode: (entry) =>
+          entry.licensePlate === "1234BCD" ? "SI" : "NO",
+      })
+    ).toBe(
+      "MATRÍCULA,FECHA,HORA,LATITUD/LONGITUD,LUGAR,IS_HOME\n" +
+        `1234BCD,${dateStr},${timeStr},"40.4168,-3.7038",PM,SI\n` +
+        `5678XYZ,${dateStr},${timeStr},NO GPS,PM,NO\n`
+    );
+    expect(
+      serializePlateCsv([withGps], {
+        quoteCoordinates: false,
+        lugarCode: () => "PM",
+        isHomeCode: () => "SI",
+      })
+    ).toContain(",40.4168,-3.7038,PM,SI\n");
+  });
+  it("sin isHomeCode (Parking OK / cifrado): cinco columnas como siempre", () => {
+    const csv = serializePlateCsv([withGps], {
+      quoteCoordinates: true,
+      lugarCode: () => "OK",
+      plateTransform: () => "CIFRADA",
+    });
+    expect(csv).not.toContain("IS_HOME");
+    expect(csv.split("\n")[0]).toBe(
+      "MATRÍCULA,FECHA,HORA,LATITUD/LONGITUD,LUGAR"
+    );
+  });
   it("plateTransform (cifrado) solo toca la matrícula", () => {
     expect(
       serializePlateCsv([withGps], {
